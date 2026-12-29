@@ -7,7 +7,7 @@ import { loadBotConfig } from "./config.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { WiredRenderer } from "./renderer.ts";
 import { BotState } from "./state.ts";
-import { fingerprintProbeFromConfig, probeTlsFingerprint } from "./tls-fingerprint.ts";
+import { fingerprintProbeFromConfig, loadFingerprintClientConfig, probeTlsFingerprint } from "./tls-fingerprint.ts";
 import { createWiredPort } from "./wired-port.ts";
 
 const APP_NAME = "wired-bot";
@@ -121,6 +121,19 @@ async function main(): Promise<void> {
     process.stderr.write(`Unknown mode: ${requestedMode}\n\n${USAGE}`);
     process.exit(2);
   }
+  if (requestedMode === "fingerprint") {
+    try {
+      const probeConfig = loadFingerprintClientConfig(process.env);
+      const fingerprint = await probeTlsFingerprint(
+        fingerprintProbeFromConfig(probeConfig, probeConfig.connectTimeoutMs),
+      );
+      process.stdout.write(`WIRED_TLS_FINGERPRINT=sha256:${fingerprint}\n`);
+      process.exit(0);
+    } catch (error) {
+      process.stderr.write(`TLS fingerprint probe failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.exit(1);
+    }
+  }
   let config;
   try {
     config = loadBotConfig(process.env, {
@@ -133,7 +146,7 @@ async function main(): Promise<void> {
   }
 
   const defaultMode: BotMode = config.dryRunDefault ? "dry-run" : config.allowWrite ? "run" : "observe";
-  const mode = (requestedMode ?? defaultMode) as BotMode | "fingerprint";
+  const mode = (requestedMode ?? defaultMode) as BotMode;
   if (parsed.callLlm && mode !== "dry-run") {
     process.stderr.write("--call-llm is only valid with dry-run\n");
     process.exit(2);
@@ -143,19 +156,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  if (mode === "fingerprint") {
-    try {
-      const fingerprint = await probeTlsFingerprint(fingerprintProbeFromConfig(config.wired, config.wired.connectTimeoutMs));
-      process.stdout.write(`WIRED_TLS_FINGERPRINT=sha256:${fingerprint}\n`);
-      process.exit(0);
-    } catch (error) {
-      process.stderr.write(`TLS fingerprint probe failed: ${error instanceof Error ? error.message : String(error)}\n`);
-      process.exit(1);
-    }
-  }
-
   const logger = createLogger(APP_NAME, config.wired.debug);
   if (config.wired.tls.insecure) logger.warn("TLS certificate verification is disabled (WIRED_TLS_INSECURE=1)");
+  logger.info("starting", {
+    mode,
+    server: `${config.wired.host}:${config.wired.port}`,
+    stateDb: mode === "run" ? config.stateDb : ":memory:",
+    icon: Boolean(config.icon),
+    allowWrite: config.allowWrite,
+    allowNews: config.allowNews,
+  });
   if (!config.wired.tls.fingerprintSha256 && !config.wired.tls.insecure && !config.wired.tls.ca) {
     try {
       const fingerprint = await probeTlsFingerprint(fingerprintProbeFromConfig(config.wired));
@@ -185,7 +195,7 @@ async function main(): Promise<void> {
   const state = new BotState(mode === "run" ? config.stateDb : ":memory:", config.context.maxMessages);
   const bot = new WiredBot({
     config,
-    mode: mode as BotMode,
+    mode,
     state,
     port,
     logger,

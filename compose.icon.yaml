@@ -1,0 +1,4 @@
+services:
+  wired-bot:
+    volumes:
+      - ./bot.png:/app/bot.png:ro

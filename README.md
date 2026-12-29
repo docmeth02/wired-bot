@@ -98,6 +98,15 @@ Local source build through Compose:
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
+The image ships with no avatar image. To use a custom avatar, set `BOT_ICON_PATH` in `.env` to a path inside the container and mount your file there. With the optional overlay (mounts `./bot.png` at `/app/bot.png`):
+
+```sh
+docker compose -f compose.yaml -f compose.icon.yaml pull
+docker compose -f compose.yaml -f compose.icon.yaml up -d
+```
+
+For a plain `docker run`, mount it explicitly, for example: `-v "$PWD/your-icon.png:/app/icon.png:ro"` with `BOT_ICON_PATH=/app/icon.png`.
+
 ### First connect and TLS fingerprint
 
 If `WIRED_TLS_FINGERPRINT` is unset and no CA is configured, the bot logs the server certificate fingerprint at startup and still verifies TLS normally:
@@ -113,6 +122,8 @@ bun run fingerprint
 # Docker / Compose:
 docker run --rm --env-file .env ghcr.io/docmeth02/wired-bot:latest bun run src/cli.ts fingerprint
 docker compose run --rm wired-bot bun run src/cli.ts fingerprint
+# with the icon overlay:
+docker compose -f compose.yaml -f compose.icon.yaml run --rm wired-bot bun run src/cli.ts fingerprint
 ```
 
 The probe only performs a TLS handshake to read the certificate; actual bot connections still enforce certificate verification or pinning.

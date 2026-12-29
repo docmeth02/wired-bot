@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
+import path from "node:path";
 import { connect as tlsConnect } from "node:tls";
-import type { WiredClientConfig } from "@wired/client";
+import { loadClientConfig, type WiredClientConfig } from "@wired/client";
 
 export interface TlsFingerprintProbe {
   host: string;
@@ -63,4 +64,27 @@ export function fingerprintProbeFromConfig(config: WiredClientConfig, timeoutCap
     timeoutMs: Math.min(config.connectTimeoutMs, timeoutCapMs),
     ...(config.tls.serverName ? { serverName: config.tls.serverName } : {}),
   };
+}
+
+/**
+ * Load only the fields needed to probe TLS, independent of bot/LLM/icon settings.
+ * A missing icon, LLM config, or invalid fingerprint must not prevent retrieving the server fingerprint.
+ */
+export function loadFingerprintClientConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+): WiredClientConfig {
+  const probeEnv: NodeJS.ProcessEnv = {
+    ...env,
+    WIRED_TLS_FINGERPRINT: "",
+    WIRED_TLS_FINGERPRINT_FILE: "",
+    WIRED_TLS_CA: "",
+    WIRED_PASSWORD: "",
+    WIRED_PASSWORD_FILE: "",
+  };
+  return loadClientConfig(probeEnv, {
+    loadDotEnv: true,
+    defaultEnvFiles: [path.resolve(cwd, ".env")],
+    envFileFallbackDir: cwd,
+  });
 }

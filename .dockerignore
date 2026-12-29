@@ -13,3 +13,5 @@ README.md
 compose*.yaml
 Dockerfile
 .dockerignore
+bot.png
+icon.png

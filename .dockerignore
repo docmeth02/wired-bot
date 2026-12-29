@@ -10,6 +10,6 @@ test
 *.log
 coverage
 README.md
-compose.yaml
+compose*.yaml
 Dockerfile
 .dockerignore

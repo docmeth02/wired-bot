@@ -1,0 +1,5 @@
+services:
+  wired-bot:
+    image: wired-bot:local
+    build:
+      context: .

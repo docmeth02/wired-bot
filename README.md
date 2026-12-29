@@ -55,7 +55,34 @@ Key settings include:
 
 ## Docker
 
-Build and test locally:
+The published image is built by GitHub Actions and hosted on GHCR:
+
+```text
+ghcr.io/docmeth02/wired-bot:latest
+```
+
+Use it with Compose (pull the latest image):
+
+```sh
+cp .env.example .env
+chmod 600 .env
+# Edit .env. Inside a container, "localhost" is the container itself:
+# point WIRED_SERVER_URL at host.docker.internal (Docker Desktop) or your Wired host.
+docker compose pull
+docker compose up -d
+docker compose logs -f wired-bot
+```
+
+Or run the published image directly:
+
+```sh
+docker run --rm --env-file .env \
+  -e BOT_STATE_DB=/data/state.db \
+  -v wired-bot-data:/data \
+  ghcr.io/docmeth02/wired-bot:latest
+```
+
+Build and test locally instead:
 
 ```sh
 docker build -t wired-bot:local .
@@ -63,6 +90,12 @@ docker run --rm --env-file .env \
   -e BOT_STATE_DB=/data/state.db \
   -v wired-bot-data:/data \
   wired-bot:local
+```
+
+Local source build through Compose:
+
+```sh
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 ### First connect and TLS fingerprint
@@ -77,34 +110,22 @@ Copy that value into `.env` and restart. You can also probe the fingerprint with
 
 ```sh
 bun run fingerprint
-# Docker:
-docker run --rm --env-file .env wired-bot:local bun run src/cli.ts fingerprint
-# or:
+# Docker / Compose:
+docker run --rm --env-file .env ghcr.io/docmeth02/wired-bot:latest bun run src/cli.ts fingerprint
 docker compose run --rm wired-bot bun run src/cli.ts fingerprint
 ```
 
 The probe only performs a TLS handshake to read the certificate; actual bot connections still enforce certificate verification or pinning.
-
-Or with Compose:
-
-```sh
-cp .env.example .env
-chmod 600 .env
-# Edit .env. Inside a container, "localhost" is the container itself:
-# point WIRED_SERVER_URL at host.docker.internal (Docker Desktop) or your Wired host.
-docker compose up -d --build
-docker compose logs -f wired-bot
-```
 
 The image runs as the non-root `bun` user, stores state in `/data/state.db`, and uses a persistent volume. Pass configuration through environment variables or `--env-file .env`. The container does not bake in any secrets or `.env`.
 
 GitHub Actions runs typecheck/tests and builds a multi-architecture image (`linux/amd64`, `linux/arm64`). Pushes to `main`, version tags, and manual runs publish to GHCR:
 
 ```sh
-docker pull ghcr.io/<owner>/wired-bot:latest
+docker pull ghcr.io/docmeth02/wired-bot:latest
 ```
 
-The exact image name follows the repository owner/name (`ghcr.io/docmeth02/wired-bot`). Pull requests build the image without pushing it.
+Pull requests build the image without pushing it.
 
 ## Triggers and admin
 
@@ -120,7 +141,7 @@ src/            Bot runtime, LLM adapter, renderer, policy, state, CLI
 test/           Offline unit/mock tests (optional local live test)
 vendor/         Vendored @wired/client for standalone builds
 Dockerfile      Multi-stage container image
-compose.yaml    Local Docker Compose setup
+compose*.yaml   Docker Compose setup (published image + local build overlay)
 .github/        GitHub Actions test and Docker build workflow
 ```
 

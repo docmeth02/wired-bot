@@ -1,8 +1,6 @@
 services:
   wired-bot:
-    build:
-      context: .
-    image: wired-bot:local
+    image: ghcr.io/docmeth02/wired-bot:latest
     restart: unless-stopped
     env_file:
       - .env

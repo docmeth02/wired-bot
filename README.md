@@ -65,6 +65,26 @@ docker run --rm --env-file .env \
   wired-bot:local
 ```
 
+### First connect and TLS fingerprint
+
+If `WIRED_TLS_FINGERPRINT` is unset and no CA is configured, the bot logs the server certificate fingerprint at startup and still verifies TLS normally:
+
+```text
+TLS fingerprint is not set; server certificate sha256 {... "set":"WIRED_TLS_FINGERPRINT=sha256:..."}
+```
+
+Copy that value into `.env` and restart. You can also probe the fingerprint without starting the bot or sending credentials:
+
+```sh
+bun run fingerprint
+# Docker:
+docker run --rm --env-file .env wired-bot:local bun run src/cli.ts fingerprint
+# or:
+docker compose run --rm wired-bot bun run src/cli.ts fingerprint
+```
+
+The probe only performs a TLS handshake to read the certificate; actual bot connections still enforce certificate verification or pinning.
+
 Or with Compose:
 
 ```sh

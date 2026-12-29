@@ -172,7 +172,7 @@ Pull requests build the image without pushing it.
 
  ## Plugins
 
-Plugins are trusted local code loaded at startup from `BOT_PLUGINS` (comma-separated names; default `echo`). Built-in plugins live in `src/plugins/`; external plugins are `<BOT_PLUGINS_DIR>/<name>.ts` (or `.js`), default `./plugins`. Missing or invalid plugins abort startup instead of being silently ignored. Set `BOT_PLUGINS=` (empty) to disable plugins.
+Plugins are trusted local code loaded at startup from `BOT_PLUGINS` (comma-separated names; default `echo`). Built-in plugins live in `src/plugins/`; external plugins are `<BOT_PLUGINS_DIR>/<name>.ts` (or `.js`), default `./plugins`, and take precedence over built-ins of the same name. Missing or invalid plugins abort startup instead of being silently ignored. Set `BOT_PLUGINS=` (empty) to disable plugins. See [docs/plugins.md](docs/plugins.md) for the full author and operator reference.
 
 Built-in `echo`:
 
@@ -217,7 +217,7 @@ Message handlers run after self-filtering and core admin commands, before runtim
 
 ### Pictures in plugins
 
-`ctx.actions.reply(event, text, { pictures })` accepts `{ name, data: Buffer }` items. Each picture is uploaded with `client.attachPicture(name, data)` first (requires the Wired `pictures` capability and `WIRED_ALLOW_WRITE=1`), then sent in one message with the Wired `pictures` attribute. Multiple pictures are joined in one message; `ME` actions cannot carry pictures; text may be empty only when pictures are present. Uploads are skipped in dry-run. Incoming messages expose `event.pictures` (`PictureInfo[]`), and `ctx.actions.downloadPicture(id)` calls `client.getPicture(id)`. Wired picture ids are short-lived, so plugins should store image bytes or files and upload again for each post.
+`ctx.actions.reply(event, text, { pictures })` accepts `{ name, data: Buffer }` items. Each picture is uploaded with `client.attachPicture(name, data)` first (requires the Wired `pictures` capability and `WIRED_ALLOW_WRITE=1`), then sent in one message with the Wired `pictures` attribute. Multiple pictures are joined in one message; `ME` actions cannot carry pictures; text may be empty only when pictures are present. Uploads are skipped in dry-run. Incoming messages expose `event.pictures` (`PictureInfo[]`), and `ctx.actions.downloadPicture(id)` calls `client.getPicture(id)`. Wired picture ids are short-lived, so plugins should store image bytes or files and upload again for each post. See [docs/plugins.md](docs/plugins.md#pictures) for details and examples.
 
 ### Local plugin example (excluded from git/Docker)
 
@@ -233,10 +233,11 @@ A personal plugin can live in `plugins/` (ignored by git and Docker builds; `dat
 ## Project layout
 
 ```
- src/            Bot runtime, LLM adapter, renderer, policy, state, CLI, plugin host
- src/plugins/    Built-in plugins (echo)
- test/           Offline unit/mock tests (optional local live test)
- plugins/        Local/external plugins, ignored by git and Docker (created by user)
+src/            Bot runtime, LLM adapter, renderer, policy, state, CLI, plugin host
+src/plugins/    Built-in plugins (echo)
+test/           Offline unit/mock tests (optional local live test)
+docs/           Plugin author and operator documentation
+plugins/        Local/external plugins, ignored by git and Docker (created by user)
 vendor/         Vendored @wired/client for standalone builds
 Dockerfile      Multi-stage container image
  compose*.yaml   Docker Compose setup (published image, local build overlay, optional icon, plugin mount)

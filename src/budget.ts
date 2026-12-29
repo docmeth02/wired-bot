@@ -45,18 +45,41 @@ export class WindowBudget {
     return true;
   }
 
-  async acquire(): Promise<void> {
+  async acquire(signal?: AbortSignal): Promise<void> {
     for (;;) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("Budget wait aborted");
+      }
       const now = this.clock.now();
       const wait = this.waitMs(now);
       if (wait <= 0 && this.take(now)) return;
-      await this.clock.sleep(wait > 0 ? wait : 1);
+      await sleepWithSignal(this.clock, wait > 0 ? wait : 1, signal);
     }
   }
 
   reset(): void {
     this.stamps.length = 0;
   }
+}
+
+function sleepWithSignal(clock: Clock, ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return clock.sleep(ms);
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Budget wait aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    clock.sleep(ms).then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 export interface BotBudgets {

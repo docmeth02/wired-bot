@@ -7,6 +7,7 @@ import type { BotConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
 import type {
   BotPlugin,
+  PluginActions,
   PluginCommandHandler,
   PluginCommandInvocation,
   PluginCommandOptions,
@@ -20,7 +21,7 @@ import type {
   PluginMode,
   PluginRawHandler,
 } from "./plugin.ts";
-import { createPluginActions } from "./plugin-actions.ts";
+import { createPluginActions, runWithPluginSignal } from "./plugin-actions.ts";
 
 export interface PluginHostOptions {
   config: BotConfig;
@@ -33,6 +34,7 @@ export interface PluginHostOptions {
 interface LoadedPlugin {
   plugin: BotPlugin;
   name: string;
+  actions?: PluginActions;
   messageHandlers: PluginMessageHandler[];
   entryRemovedHandlers: PluginEntryRemovedHandler[];
   connectionHandlers: PluginConnectionHandler[];
@@ -146,7 +148,7 @@ export class PluginHost {
         };
         const context = this.createContext(loaded, dataDir);
         try {
-          await plugin.setup(context);
+          await this.runWithTimeout(name, "setup", () => plugin.setup(context));
         } catch (error) {
           throw new WiredError(
             "CONFIG_ERROR",
@@ -169,17 +171,15 @@ export class PluginHost {
   private async resolvePluginPath(name: string): Promise<string> {
     const builtinDir = path.resolve(import.meta.dir, "plugins");
     const builtin = path.join(builtinDir, `${name}.ts`);
-    const candidates = [
-      builtin,
-      path.join(this.config.plugins.dir, `${name}.ts`),
-      path.join(this.config.plugins.dir, `${name}.js`),
-    ];
+    const externalBase = path.join(this.config.plugins.dir, name);
+    // Local/external plugins win over built-ins, so a deployment can override echo or any bundled plugin.
+    const candidates = [`${externalBase}.ts`, `${externalBase}.js`, builtin];
     for (const candidate of candidates) {
       if (await Bun.file(candidate).exists()) return candidate;
     }
     throw new WiredError(
       "CONFIG_ERROR",
-      `Plugin "${name}" not found (looked for built-in ${builtin} and ${path.join(this.config.plugins.dir, `${name}.ts|js`)})`,
+      `Plugin "${name}" not found (looked for ${externalBase}.ts|js and built-in ${builtin})`,
     );
   }
 
@@ -193,6 +193,7 @@ export class PluginHost {
       budgets: this.budgets,
       logger: this.logger,
     });
+    loaded.actions = actions;
     const context: PluginContext = {
       name: loaded.name,
       logger: pluginLogger,
@@ -255,13 +256,17 @@ export class PluginHost {
             plugin: command.plugin.name,
             command: invocation.name,
           });
+          await this.notifyCommandFailure(command.plugin, event, "You do not have permission to use this command.");
           return true;
         }
-        await this.runHandler(
+        const outcome = await this.runHandlerOutcome(
           command.plugin.name,
           `command:${invocation.name}`,
           () => command.handler(invocation, event),
         );
+        if (!outcome.ok) {
+          await this.notifyCommandFailure(command.plugin, event, "Command failed. Check the bot logs for details.");
+        }
         // A matched command is always consumed so it never falls through to the LLM.
         return true;
       }
@@ -308,10 +313,11 @@ export class PluginHost {
     for (const loaded of [...this.plugins].reverse()) {
       if (!loaded.plugin.dispose) continue;
       try {
-        await loaded.plugin.dispose();
+        await this.runWithTimeout(loaded.name, "dispose", () => loaded.plugin.dispose!());
       } catch (error) {
         this.logger.warn("plugin dispose failed", {
           plugin: loaded.name,
+          code: error instanceof WiredError ? error.code : undefined,
           error: error instanceof Error ? error.message : String(error),
         });
       }
@@ -320,24 +326,39 @@ export class PluginHost {
     this.commands.clear();
   }
 
+  private async notifyCommandFailure(
+    plugin: LoadedPlugin,
+    event: PluginMessageEvent,
+    message: string,
+  ): Promise<void> {
+    if (event.source === "news" || !plugin.actions) return;
+    try {
+      await this.runWithTimeout(plugin.name, "command-notice", () => plugin.actions!.reply(event, message));
+    } catch (error) {
+      this.logger.debug("plugin command notice failed", {
+        plugin: plugin.name,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private async runHandler<T>(
     pluginName: string,
     kind: string,
     invoke: () => T | Promise<T>,
   ): Promise<T | void> {
-    const timeoutMs = this.config.plugins.timeoutMs;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await this.runHandlerOutcome(pluginName, kind, invoke);
+    return outcome.ok ? outcome.value : undefined;
+  }
+
+  private async runHandlerOutcome<T>(
+    pluginName: string,
+    kind: string,
+    invoke: () => T | Promise<T>,
+  ): Promise<{ ok: true; value: T | undefined } | { ok: false; error: unknown }> {
     try {
-      const work = Promise.resolve().then(invoke);
-      if (timeoutMs <= 0) return await work;
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeout = setTimeout(() => {
-          reject(new WiredError("PLUGIN_TIMEOUT", `Plugin handler timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-      });
-      // Prevent an unhandled rejection if the handler rejects after timeout.
-      void work.catch(() => {});
-      return await Promise.race([work, timeoutPromise]);
+      const value = await this.runWithTimeout(pluginName, kind, invoke);
+      return { ok: true, value };
     } catch (error) {
       this.logger.warn("plugin handler failed", {
         plugin: pluginName,
@@ -345,7 +366,31 @@ export class PluginHost {
         code: error instanceof WiredError ? error.code : undefined,
         error: error instanceof Error ? error.message : String(error),
       });
-      return undefined;
+      return { ok: false, error };
+    }
+  }
+
+  private async runWithTimeout<T>(
+    _pluginName: string,
+    kind: string,
+    invoke: () => T | Promise<T>,
+  ): Promise<T> {
+    const timeoutMs = this.config.plugins.timeoutMs;
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const work = Promise.resolve().then(() => runWithPluginSignal(controller.signal, invoke));
+      if (timeoutMs <= 0) return await work;
+      const timeoutError = new WiredError("PLUGIN_TIMEOUT", `Plugin ${kind} timed out after ${timeoutMs}ms`);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => {
+          controller.abort(timeoutError);
+          reject(timeoutError);
+        }, timeoutMs);
+      });
+      // Prevent an unhandled rejection if the handler rejects after timeout.
+      void work.catch(() => {});
+      return (await Promise.race([work, timeoutPromise])) as T;
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
     }

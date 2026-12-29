@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { WiredError, type OutgoingAttribute, type WiredClient } from "@wired/client";
 import type { BotBudgets } from "./budget.ts";
 import type { BotConfig } from "./config.ts";
@@ -19,6 +20,24 @@ export interface PluginActionsOptions {
   client: WiredClient;
   budgets: BotBudgets;
   logger: Logger;
+}
+
+const actionSignal = new AsyncLocalStorage<AbortSignal>();
+
+/** Run plugin work with the dispatch timeout signal inherited by ctx.actions calls. */
+export function runWithPluginSignal<T>(signal: AbortSignal, fn: () => T | Promise<T>): T | Promise<T> {
+  return actionSignal.run(signal, fn);
+}
+
+export function currentPluginSignal(): AbortSignal | undefined {
+  return actionSignal.getStore();
+}
+
+function assertActive(): void {
+  const signal = currentPluginSignal();
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) throw signal.reason;
+  throw new WiredError("PLUGIN_TIMEOUT", "Plugin action aborted");
 }
 
 function hasTextOrPictures(text: string, pictureCount: number): void {
@@ -43,16 +62,19 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
 
   const uploadPictures = async (pictures: PluginSendOptions["pictures"]): Promise<string[]> => {
     if (!pictures || pictures.length === 0) return [];
+    assertActive();
     if (!client.hasCapability("pictures")) {
       throw new WiredError("CAPABILITY_UNAVAILABLE", "Pictures need the Wired pictures capability");
     }
     const ids: string[] = [];
     for (const picture of pictures) {
+      assertActive();
       if (!picture.name || picture.data.length === 0) {
         throw new WiredError("INVALID_ARGUMENT", "Picture name must be non-empty and data must not be empty");
       }
       const attached = await client.attachPicture(picture.name, picture.data);
       ids.push(attached.picture);
+      assertActive();
     }
     return ids;
   };
@@ -66,6 +88,7 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
     if (kind === "me" && pictures.length > 0) {
       throw new WiredError("INVALID_ARGUMENT", "ME actions cannot carry pictures");
     }
+    assertActive();
     const attributes: OutgoingAttribute[] = [...(options?.attributes ?? [])];
     if (allowReply && options?.replyEntryId !== undefined) {
       if (!client.hasCapabilityVersion("change", 2)) {
@@ -92,6 +115,7 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
     sendOptions: PluginSendOptions | undefined,
     allowReply: boolean,
   ): Promise<PluginSendResult> => {
+    assertActive();
     const kind = sendOptions?.kind ?? "say";
     const safeText = sanitizeWiredText(rawText);
     const pictures = sendOptions?.pictures ?? [];
@@ -114,8 +138,10 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
       return { dryRun: true, ...(pictures.length > 0 ? { pictureIds: [] } : {}) };
     }
     assertWriteAllowed(action);
-    await budgets.write.acquire();
+    await budgets.write.acquire(currentPluginSignal());
+    assertActive();
     const attributes = await buildAttributes(sendOptions, allowReply);
+    assertActive();
     if (action === "sendChat") {
       const result = await client.sendChat(target.chatId!, safeText, kind, attributes);
       return result.id !== undefined ? { id: result.id } : {};
@@ -135,6 +161,9 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
     async sendPrivate(userId, text, sendOptions) {
       if (sendOptions?.kind === "me") {
         throw new WiredError("INVALID_ARGUMENT", "Private messages do not support ME actions");
+      }
+      if (sendOptions?.replyEntryId !== undefined) {
+        throw new WiredError("INVALID_ARGUMENT", "Private messages do not support replyEntryId");
       }
       return send("sendPrivate", { userId }, text, sendOptions, false);
     },
@@ -174,43 +203,51 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
       throw new WiredError("INVALID_ARGUMENT", `News events have no reply target; use actions.send... explicitly`);
     },
     async editEntry(entryId, text, attributes = []) {
+      assertActive();
       const safeText = sanitizeWiredText(text);
       if (dryRun) {
         logDryRun("editEntry", { entryId, bytes: Buffer.byteLength(safeText, "utf8") });
         return;
       }
       assertWriteAllowed("editEntry");
-      await budgets.edit.acquire();
+      await budgets.edit.acquire(currentPluginSignal());
+      assertActive();
       await client.editEntry(entryId, safeText, attributes);
     },
     async deleteEntry(entryId) {
+      assertActive();
       if (dryRun) {
         logDryRun("deleteEntry", { entryId });
         return;
       }
       assertWriteAllowed("deleteEntry");
-      await budgets.write.acquire();
+      await budgets.write.acquire(currentPluginSignal());
+      assertActive();
       await client.deleteEntry(entryId);
     },
     async react(entryId, emoji) {
+      assertActive();
       if (dryRun) {
         logDryRun("react", { entryId, emojiLength: emoji.length });
         return;
       }
       assertWriteAllowed("react");
-      await budgets.reaction.acquire();
+      await budgets.reaction.acquire(currentPluginSignal());
+      assertActive();
       await client.react(entryId, emoji, true);
     },
     async uploadPicture(pictureName, data): Promise<PluginAttachedPicture> {
+      assertActive();
       if (data.length === 0 || !pictureName) {
         throw new WiredError("INVALID_ARGUMENT", "Picture name must be non-empty and data must not be empty");
       }
       if (dryRun) {
         logDryRun("uploadPicture", { name: pictureName, bytes: data.length });
-        throw new WiredError("WRITE_DISABLED", "Picture upload is disabled in dry-run mode");
+        return { picture: "dry-run", size: data.length, dryRun: true };
       }
       assertWriteAllowed("uploadPicture");
-      await budgets.write.acquire();
+      await budgets.write.acquire(currentPluginSignal());
+      assertActive();
       const attached = await client.attachPicture(pictureName, data);
       return {
         picture: attached.picture,
@@ -222,6 +259,7 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
       };
     },
     async downloadPicture(id) {
+      assertActive();
       return client.getPicture(id);
     },
   };

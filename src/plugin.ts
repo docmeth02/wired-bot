@@ -72,6 +72,7 @@ export interface PluginAttachedPicture {
   name?: string;
   width?: number;
   height?: number;
+  dryRun?: boolean;
 }
 
 export interface PluginCommandInvocation {

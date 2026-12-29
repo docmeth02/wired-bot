@@ -153,6 +153,7 @@ export class WiredBot {
   private readonly renderer?: WiredRenderer;
   private readonly admin: AdminController;
   private readonly plugins?: PluginHost;
+  private stopPromise?: Promise<void>;
   private readonly queue: TriggerJob[] = [];
   private readonly lastTriggerAt = new Map<string, number>();
   private draining = false;
@@ -248,14 +249,16 @@ export class WiredBot {
     }
   }
 
-  stop(): void {
-    if (this.stopped) return;
-    this.stopped = true;
-    this.queue.length = 0;
-    this.abort?.abort();
-    this.renderer?.stop();
-    void this.plugins?.dispose();
-    this.port.stop();
+  stop(): Promise<void> {
+    if (!this.stopped) {
+      this.stopped = true;
+      this.queue.length = 0;
+      this.abort?.abort();
+      this.renderer?.stop();
+      this.port.stop();
+      this.stopPromise = this.plugins?.dispose() ?? Promise.resolve();
+    }
+    return this.stopPromise ?? Promise.resolve();
   }
 
   private assertProtocol(): void {
@@ -410,6 +413,11 @@ export class WiredBot {
     const time = fieldString(event, "time") ?? new Date(this.clock.now()).toISOString();
     const senderNick = sender.nick ?? `uid:${senderUid}`;
     const reply = fieldString(event, "reply");
+    const dedupe = entryId
+      ? `${isAction ? "action" : "chat"}:${chatId}:${entryId}`
+      : `${isAction ? "action" : "chat"}:${chatId}:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
+    // Mark before admin/plugin handling so replayed events cannot execute an admin command or plugin twice.
+    if (!this.state.markProcessed(dedupe)) return;
 
     if (!isAction && parseAdminCommand(message, this.config.admin.prefix) !== undefined) {
       const adminResult = await this.admin.handle(message, sender, "public");
@@ -418,10 +426,6 @@ export class WiredBot {
         return;
       }
     }
-    const dedupe = entryId
-      ? `${isAction ? "action" : "chat"}:${chatId}:${entryId}`
-      : `${isAction ? "action" : "chat"}:${chatId}:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
-    if (!this.state.markProcessed(dedupe)) return;
 
     const pluginEvent: PluginMessageEvent = {
       source: "chat",
@@ -518,6 +522,9 @@ export class WiredBot {
     const conversation = conversationForDm(senderUid);
     const time = fieldString(event, "time") ?? new Date(this.clock.now()).toISOString();
     const senderNick = sender.nick ?? `uid:${senderUid}`;
+    const dedupe = `dm:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
+    // Mark before admin/plugin handling so replayed DMs cannot execute twice.
+    if (!this.state.markProcessed(dedupe)) return;
 
     if (parseAdminCommand(message, this.config.admin.prefix) !== undefined) {
       const adminResult = await this.admin.handle(message, sender, "dm");
@@ -526,8 +533,6 @@ export class WiredBot {
         return;
       }
     }
-    const dedupe = `dm:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
-    if (!this.state.markProcessed(dedupe)) return;
     const pluginEvent: PluginMessageEvent = {
       source: "dm",
       conversation,
@@ -667,6 +672,7 @@ export class WiredBot {
     const conversation = fieldString(event, "conversation");
     const entryId = fieldString(event, "id");
     if (!conversation || !entryId) return;
+    if (!this.state.markProcessed(`entry-removed:${conversation}:${entryId}`)) return;
     const replies = fieldNumber(event, "replies");
     const last = fieldString(event, "last");
     await this.plugins?.dispatchEntryRemoved({
@@ -690,11 +696,13 @@ export class WiredBot {
         ? `t${entry.id}`
         : `t${entry.conversation.slice(1)}`;
     if (entry.deleted) {
-      await this.plugins?.dispatchEntryRemoved({
-        conversation: historyConversation,
-        entryId: entry.id,
-        raw: event,
-      });
+      if (this.state.markProcessed(`entry-removed:${entry.conversation}:${entry.id}`)) {
+        await this.plugins?.dispatchEntryRemoved({
+          conversation: historyConversation,
+          entryId: entry.id,
+          raw: event,
+        });
+      }
       return;
     }
     const editKey = `entry-edit:${historyConversation}:${entry.id}:${hashText(entry.text)}`;
@@ -782,12 +790,18 @@ export class WiredBot {
     if (accepted) this.state.markProcessed(triggerKey);
   }
 
+  private isOwnNewsAuthor(nick: string): boolean {
+    const matching = this.port.getUsers().filter((user) => user.nick === nick);
+    if (matching.length === 0) return nick === this.config.wired.nick;
+    return matching.length === 1 && matching[0]?.id === this.port.selfUid;
+  }
+
   private async handleNewsPosted(event: HubEvent): Promise<void> {
     const nick = fieldString(event, "nick");
     const time = fieldString(event, "time");
     const post = fieldString(event, "post");
     if (!nick || !post) return;
-    if (nick === this.config.wired.nick && this.state.hasNewsSeen(hashText(post), "own-text")) return;
+    if (this.isOwnNewsAuthor(nick) && this.state.hasNewsSeen(hashText(post), "own-text")) return;
     const dedupe = `news:${hashText(`${nick}|${time ?? ""}|${post}`)}`;
     if (!this.state.markProcessed(dedupe)) return;
     const pluginEvent: PluginMessageEvent = {

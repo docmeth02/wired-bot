@@ -228,7 +228,7 @@ function setup(
 }
 
 async function stopBot(bot: WiredBot, started: Promise<void>): Promise<void> {
-  bot.stop();
+  await bot.stop();
   await started.catch(() => {});
 }
 

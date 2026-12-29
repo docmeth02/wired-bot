@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WiredError, type HubEvent, type OutgoingAttribute, type WiredClient } from "@wired/client";
-import { createBudgets } from "../src/budget.ts";
+import { WindowBudget, createBudgets, systemClock } from "../src/budget.ts";
 import type { BotConfig } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
 import type { PluginMessageEvent } from "../src/plugin.ts";
@@ -245,7 +245,11 @@ describe("plugin host", () => {
 
       client.calls.length = 0;
       expect(await host.dispatchMessage(chatEvent("!mepics"))).toBe(true);
-      expect(client.calls).toHaveLength(0);
+      expect(client.calls).toHaveLength(1);
+      expect(client.calls[0]).toMatchObject({
+        op: "sendChat",
+        text: "Command failed. Check the bot logs for details.",
+      });
     } finally {
       await host.dispose();
       rmSync(dir, { recursive: true, force: true });
@@ -275,7 +279,12 @@ describe("plugin host", () => {
     try {
       await host.load();
       expect(await host.dispatchMessage(chatEvent("!secret"))).toBe(true);
-      expect(client.calls).toHaveLength(0);
+      expect(client.calls).toHaveLength(1);
+      expect(client.calls[0]).toMatchObject({
+        op: "sendChat",
+        text: "You do not have permission to use this command.",
+      });
+      client.calls.length = 0;
       expect(
         await host.dispatchMessage(
           chatEvent("!secret", { sender: { uid: 10, login: "admin", nick: "Admin", admin: true } }),
@@ -288,6 +297,57 @@ describe("plugin host", () => {
       rmSync(dir, { recursive: true, force: true });
       rmSync(pluginsDir, { recursive: true, force: true });
     }
+  });
+
+  test("a handler timeout aborts in-flight plugin work and keeps dispatching", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(
+      path.join(pluginsDir, "hang.ts"),
+      `export default {
+        name: "hang",
+        setup(ctx) {
+          ctx.command("hang", async () => {
+            await new Promise(() => {});
+          });
+        },
+      };`,
+    );
+    const client = new FakePluginClient();
+    const lines: string[] = [];
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "hang", BOT_PLUGINS_DIR: pluginsDir, BOT_PLUGIN_TIMEOUT_MS: "25" },
+      client,
+      "run",
+      lines,
+    );
+    try {
+      await host.load();
+      const started = Date.now();
+      expect(await host.dispatchMessage(chatEvent("!hang"))).toBe(true);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(client.calls).toHaveLength(1);
+      expect(client.calls[0]).toMatchObject({
+        op: "sendChat",
+        text: "Command failed. Check the bot logs for details.",
+      });
+      expect(lines.some((line) => line.includes("Plugin command:hang timed out"))).toBe(true);
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("budget waits abort when the plugin timeout fires", async () => {
+    const budget = new WindowBudget(1, 60_000, systemClock);
+    expect(budget.take()).toBe(true);
+    const controller = new AbortController();
+    const wait = budget.acquire(controller.signal);
+    const started = Date.now();
+    controller.abort(new WiredError("PLUGIN_TIMEOUT", "Plugin command:blocked timed out after 20ms"));
+    await expect(wait).rejects.toMatchObject({ code: "PLUGIN_TIMEOUT" });
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   test("a failing plugin handler is isolated and later handlers still run", async () => {

@@ -253,7 +253,7 @@ async function main(): Promise<void> {
   const shutdown = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
-    bot.stop();
+    void bot.stop();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
@@ -266,7 +266,7 @@ async function main(): Promise<void> {
     });
     process.exitCode = 1;
   } finally {
-    bot.stop();
+    await bot.stop();
     state.close();
   }
 }

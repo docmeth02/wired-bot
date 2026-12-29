@@ -5,7 +5,7 @@ A chat bot for [Wired](https://github.com/docmeth02/wired-mcp) servers, written 
 ## What it does
 
 - Connects to public chat, boards/topics, private chats, private messages, and news.
-- Responds when addressed by nick, `@nick`, a wake prefix (for example `!bot`), or a reply to one of its messages. Matching is case-insensitive.
+- Responds when addressed by `@nick`, a wake prefix (for example `!bot`), or a reply to one of its messages. Matching is case-insensitive; bare nick words are ignored.
 - Streams replies using Wired `EDIT` commands with a shared per-account cadence, coalesced updates, and `541` retry handling.
 - Supports OpenAI-compatible streaming chat completions, tool calling, prompt-cache keys, and configurable reasoning effort.
 - Keeps conversation context, deduplication state, cooldowns, audit metadata, and settings in SQLite.
@@ -225,7 +225,7 @@ A personal plugin can live in `plugins/` (ignored by git and Docker builds; `dat
 
 ## Triggers and admin
 
-- Shared spaces: nick, `@nick`, wake prefix, or reply to the bot; edited messages are re-evaluated once but already-answered entries are not answered twice.
+- Shared spaces: `@nick`, wake prefix, or reply to the bot; edited messages are re-evaluated once but already-answered entries are not answered twice. Bare nick words are ignored unless added explicitly to `BOT_WAKE_PREFIXES`.
 - DMs: always answered unless the sender is a verified admin using the control prefix.
 - News: admin-authored news mentions can produce a single follow-up within cooldown limits.
 - Admin commands are available only to allowlisted users who also have Wired admin rights (`!bot status`, `!bot targets ...`, `!bot model ...`, `!bot effort ...`, `!bot say ...`, `!bot news ...`).

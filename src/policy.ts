@@ -111,9 +111,15 @@ export function extractMention(
   nick: string,
   wakePrefixes: string[],
 ): { mentioned: boolean; cleaned: string } {
-  const tokens = [`@?${escapeRegExp(nick)}`, ...wakePrefixes.filter((prefix) => prefix.length > 0).map(escapeRegExp)];
+  // Generic nicknames like "Bot" collide with ordinary chat text, so nick
+  // mentions require an explicit @. Bare wake prefixes remain configurable via
+  // BOT_WAKE_PREFIXES when a deployment deliberately wants one.
+  const tokens = [
+    ...(nick.length > 0 ? [`@${escapeRegExp(nick)}`] : []),
+    ...wakePrefixes.filter((prefix) => prefix.length > 0).map(escapeRegExp),
+  ];
   tokens.sort((a, b) => b.length - a.length);
-  if (!nick && wakePrefixes.length === 0) return { mentioned: false, cleaned: text.trim() };
+  if (tokens.length === 0) return { mentioned: false, cleaned: text.trim() };
   const pattern = new RegExp(`(^|[^\\p{L}\\p{N}_])(${tokens.join("|")})(?=$|[^\\p{L}\\p{N}_@])`, "giu");
   let mentioned = false;
   const replaced = text.replace(pattern, (_match, boundary: string) => {

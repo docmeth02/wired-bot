@@ -38,12 +38,15 @@ function makeActions() {
 }
 
 describe("policy helpers", () => {
-  test("extractMention matches nick, @nick, and wake prefixes but not substrings or emails", () => {
+  test("extractMention requires @nick and matches wake prefixes but not bare nick, substrings, or emails", () => {
     expect(extractMention("hello @wiredbot how are you", "wiredbot", ["!bot"])).toEqual({
       mentioned: true,
       cleaned: "hello how are you",
     });
-    expect(extractMention("wiredbot: do it", "wiredbot", ["!bot"])).toEqual({ mentioned: true, cleaned: "do it" });
+    expect(extractMention("wiredbot: do it", "wiredbot", ["!bot"])).toEqual({
+      mentioned: false,
+      cleaned: "wiredbot: do it",
+    });
     expect(extractMention("!bot status", "wiredbot", ["!bot"])).toEqual({ mentioned: true, cleaned: "status" });
     expect(extractMention("notwiredbot hello", "wiredbot", ["!bot"])).toEqual({
       mentioned: false,
@@ -51,10 +54,19 @@ describe("policy helpers", () => {
     });
     expect(extractMention("mail wiredbot@example.com", "wiredbot", ["!bot"]).mentioned).toBe(false);
     expect(extractMention("@wiredbot", "wiredbot", ["!bot"])).toEqual({ mentioned: true, cleaned: "" });
-    expect(extractMention("WIREDBOT hi", "wiredbot", ["!bot"])).toEqual({ mentioned: true, cleaned: "hi" });
+    expect(extractMention("WIREDBOT hi", "wiredbot", ["!bot"])).toEqual({
+      mentioned: false,
+      cleaned: "WIREDBOT hi",
+    });
     expect(extractMention("@bot hi", "Bot", ["!bot"])).toEqual({ mentioned: true, cleaned: "hi" });
     expect(extractMention("@BOT hi", "Bot", ["!bot"])).toEqual({ mentioned: true, cleaned: "hi" });
     expect(extractMention("!BOT status", "Bot", ["!bot"])).toEqual({ mentioned: true, cleaned: "status" });
+    expect(extractMention("I think this bot is neat", "Bot", ["!bot"])).toEqual({
+      mentioned: false,
+      cleaned: "I think this bot is neat",
+    });
+    expect(extractMention("bot hi", "Bot", ["!bot"])).toEqual({ mentioned: false, cleaned: "bot hi" });
+    expect(extractMention("bot hi", "Bot", ["bot"])).toEqual({ mentioned: true, cleaned: "hi" });
   });
 
   test("parseAdminCommand requires a boundary after prefix", () => {

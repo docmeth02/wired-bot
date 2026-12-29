@@ -295,7 +295,7 @@ describe("WiredBot orchestration", () => {
     }
   });
 
-  test("triggers are case-insensitive for nick and wake prefixes", async () => {
+  test("triggers require @nick or a wake prefix and are case-insensitive", async () => {
     const port = new FakeWiredPort();
     port.addUser(user);
     port.getChat(1)?.members.add(5);
@@ -303,6 +303,8 @@ describe("WiredBot orchestration", () => {
     port.pushEvent(event("chat", { chat: 1, user: 5, message: "@BOT second", id: "21", time: "t2" }));
     port.pushEvent(event("chat", { chat: 1, user: 5, message: "@BoT third", id: "22", time: "t3" }));
     port.pushEvent(event("chat", { chat: 1, user: 5, message: "!BOT fourth", id: "23", time: "t4" }));
+    port.pushEvent(event("chat", { chat: 1, user: 5, message: "I think this bot is neat", id: "24", time: "t5" }));
+    port.pushEvent(event("chat", { chat: 1, user: 5, message: "bot hi", id: "25", time: "t6" }));
     const { bot, lines } = setup(port, "dry-run", { BOT_NICK: "Bot" });
     const started = bot.start();
     await waitFor(() => lines.filter((line) => line.includes("dry-run would call LLM")).length === 4);

@@ -61,25 +61,67 @@ The published image is built by GitHub Actions and hosted on GHCR:
 ghcr.io/docmeth02/wired-bot:latest
 ```
 
-Use it with Compose (pull the latest image):
+### First install (Docker / Compose)
 
-```sh
-cp .env.example .env
-chmod 600 .env
-# Edit .env. Inside a container, "localhost" is the container itself:
-# point WIRED_SERVER_URL at host.docker.internal (Docker Desktop) or your Wired host.
-docker compose pull
-docker compose up -d
-docker compose logs -f wired-bot
+1. Set `WIRED_SERVER_URL` in `.env` to an address **reachable from inside the container**:
+
+   ```text
+   # Docker Desktop, Wired running on the host:
+   WIRED_SERVER_URL=host.docker.internal:2000
+   # Wired running as another Compose service: use its service name and port
+   # Remote Wired server: use its hostname or IP and port
+   ```
+
+   Do **not** use `localhost` for a containerized bot: inside the container, `localhost` is the container itself. The log line `server":"localhost:2000"` confirms this mistake. As a convenience, inside Docker the bot retries a loopback host through `host.docker.internal` and logs a warning; setting `WIRED_SERVER_URL` explicitly is still recommended.
+
+2. Fill in the Wired credentials and LLM settings in `.env`, then get the server certificate fingerprint with the one-shot probe (it does not send credentials or start the bot):
+
+   ```sh
+   cp .env.example .env
+   chmod 600 .env
+   docker compose pull
+   docker compose run --rm wired-bot bun run src/cli.ts fingerprint
+   ```
+
+   The command prints exactly the line to add to `.env`:
+
+   ```text
+   WIRED_TLS_FINGERPRINT=sha256:<64 hex chars>
+   ```
+
+   If the probe fails, the error names the server host/port and prints a hint. Check `WIRED_SERVER_URL` and that the Wired server is reachable from the container.
+
+3. Add the printed line to `.env`, then start the bot:
+
+   ```sh
+   docker compose up -d
+   docker compose logs -f wired-bot
+   ```
+
+   You should see `starting`, then `connected`, `reconciled conversation`, and `connection ready`.
+
+Alternative: leave `WIRED_TLS_FINGERPRINT` empty and start the bot once. If the server is reachable, the startup log includes `TLS fingerprint not configured` with `fingerprint` and a copyable `set` value:
+
+```json
+{"server":"host.docker.internal:2000","fingerprint":"sha256:...","set":"WIRED_TLS_FINGERPRINT=sha256:...","hint":"Add this line to .env and restart the bot."}
 ```
 
-Or run the published image directly:
+Inside Docker, a loopback `WIRED_SERVER_URL` is automatically retried via `host.docker.internal` (Compose maps it), with a warning showing the corrected server address. Copy the `set` line into `.env`, update `WIRED_SERVER_URL` to the reachable host, and restart. If the probe cannot reach the server at all, the log explains why. The bot still verifies TLS normally; `WIRED_TLS_FINGERPRINT` is a pin, not a bypass. If your server uses a publicly trusted certificate or you configure `WIRED_TLS_CA`, the fingerprint is optional.
+
+For a plain `docker run` probe against Docker Desktop:
 
 ```sh
 docker run --rm --env-file .env \
-  -e BOT_STATE_DB=/data/state.db \
-  -v wired-bot-data:/data \
-  ghcr.io/docmeth02/wired-bot:latest
+  -e WIRED_SERVER_URL=host.docker.internal:2000 \
+  ghcr.io/docmeth02/wired-bot:latest bun run src/cli.ts fingerprint
+```
+
+With Compose, run the bot from the published image:
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose logs -f wired-bot
 ```
 
 Build and test locally instead:
@@ -98,35 +140,22 @@ Local source build through Compose:
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
-The image ships with no avatar image. To use a custom avatar, set `BOT_ICON_PATH` in `.env` to a path inside the container and mount your file there. With the optional overlay (mounts `./bot.png` at `/app/bot.png`):
+Local (non-Docker) probe:
+
+```sh
+bun run fingerprint
+```
+
+### Avatar image
+
+The image ships with **no avatar**. To use a custom avatar, set `BOT_ICON_PATH` in `.env` to a path inside the container and mount your file there. With the optional overlay (mounts `./bot.png` at `/app/bot.png`):
 
 ```sh
 docker compose -f compose.yaml -f compose.icon.yaml pull
 docker compose -f compose.yaml -f compose.icon.yaml up -d
 ```
 
-For a plain `docker run`, mount it explicitly, for example: `-v "$PWD/your-icon.png:/app/icon.png:ro"` with `BOT_ICON_PATH=/app/icon.png`.
-
-### First connect and TLS fingerprint
-
-If `WIRED_TLS_FINGERPRINT` is unset and no CA is configured, the bot logs the server certificate fingerprint at startup and still verifies TLS normally:
-
-```text
-TLS fingerprint is not set; server certificate sha256 {... "set":"WIRED_TLS_FINGERPRINT=sha256:..."}
-```
-
-Copy that value into `.env` and restart. You can also probe the fingerprint without starting the bot or sending credentials:
-
-```sh
-bun run fingerprint
-# Docker / Compose:
-docker run --rm --env-file .env ghcr.io/docmeth02/wired-bot:latest bun run src/cli.ts fingerprint
-docker compose run --rm wired-bot bun run src/cli.ts fingerprint
-# with the icon overlay:
-docker compose -f compose.yaml -f compose.icon.yaml run --rm wired-bot bun run src/cli.ts fingerprint
-```
-
-The probe only performs a TLS handshake to read the certificate; actual bot connections still enforce certificate verification or pinning.
+For a plain `docker run`, mount it explicitly, for example `-v "$PWD/your-icon.png:/app/icon.png:ro"` with `BOT_ICON_PATH=/app/icon.png`.
 
 The image runs as the non-root `bun` user, stores state in `/data/state.db`, and uses a persistent volume. Pass configuration through environment variables or `--env-file .env`. The container does not bake in any secrets or `.env`.
 

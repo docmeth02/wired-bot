@@ -7,7 +7,12 @@ import { loadBotConfig } from "./config.ts";
 import { createLogger, type Logger } from "./log.ts";
 import { WiredRenderer } from "./renderer.ts";
 import { BotState } from "./state.ts";
-import { fingerprintProbeFromConfig, loadFingerprintClientConfig, probeTlsFingerprint } from "./tls-fingerprint.ts";
+import {
+  isLoopbackHost,
+  isRunningInContainer,
+  loadFingerprintClientConfig,
+  probeTlsFingerprintWithDockerFallback,
+} from "./tls-fingerprint.ts";
 import { createWiredPort } from "./wired-port.ts";
 
 const APP_NAME = "wired-bot";
@@ -122,15 +127,31 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   if (requestedMode === "fingerprint") {
+    let probeServer: string | undefined;
+    let probeHost: string | undefined;
     try {
       const probeConfig = loadFingerprintClientConfig(process.env);
-      const fingerprint = await probeTlsFingerprint(
-        fingerprintProbeFromConfig(probeConfig, probeConfig.connectTimeoutMs),
+      probeServer = `${probeConfig.host}:${probeConfig.port}`;
+      probeHost = probeConfig.host;
+      const result = await probeTlsFingerprintWithDockerFallback(
+        probeConfig,
+        probeConfig.connectTimeoutMs,
       );
-      process.stdout.write(`WIRED_TLS_FINGERPRINT=sha256:${fingerprint}\n`);
+      process.stdout.write(`WIRED_TLS_FINGERPRINT=sha256:${result.fingerprint}\n`);
+      if (result.usedDockerHostFallback) {
+        process.stderr.write(
+          `Note: "${probeHost}" is the container itself inside Docker; probed ${result.host}:${probeConfig.port}. Set WIRED_SERVER_URL=${result.host}:${probeConfig.port} in .env.\n`,
+        );
+      }
       process.exit(0);
     } catch (error) {
-      process.stderr.write(`TLS fingerprint probe failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      const detail = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`TLS fingerprint probe failed${probeServer ? ` for ${probeServer}` : ""}: ${detail}\n`);
+      if (probeHost && isLoopbackHost(probeHost)) {
+        process.stderr.write("Hint: inside Docker, localhost is the container itself; use host.docker.internal or the Wired server host in WIRED_SERVER_URL.\n");
+      } else if (probeServer) {
+        process.stderr.write("Hint: check WIRED_SERVER_URL, host/port reachability, and that the Wired server is running.\n");
+      }
       process.exit(1);
     }
   }
@@ -156,8 +177,46 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const needsFingerprint = !config.wired.tls.fingerprintSha256 && !config.wired.tls.insecure && !config.wired.tls.ca;
+  let hostFallbackNote: string | undefined;
+  let probedFingerprint: string | undefined;
+  let fingerprintProbeError: string | undefined;
+  if (needsFingerprint || (isRunningInContainer() && isLoopbackHost(config.wired.host))) {
+    try {
+      const result = await probeTlsFingerprintWithDockerFallback(config.wired);
+      if (result.usedDockerHostFallback) {
+        const originalHost = config.wired.host;
+        config.wired.host = result.host;
+        hostFallbackNote = `WIRED_SERVER_URL host "${originalHost}" is unreachable inside Docker; using ${result.host}:${config.wired.port}. Set WIRED_SERVER_URL=${result.host}:${config.wired.port} in .env.`;
+      }
+      if (needsFingerprint) probedFingerprint = result.fingerprint;
+    } catch (error) {
+      if (needsFingerprint) fingerprintProbeError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
   const logger = createLogger(APP_NAME, config.wired.debug);
   if (config.wired.tls.insecure) logger.warn("TLS certificate verification is disabled (WIRED_TLS_INSECURE=1)");
+  if (hostFallbackNote) logger.warn(hostFallbackNote);
+  if (needsFingerprint) {
+    const server = `${config.wired.host}:${config.wired.port}`;
+    if (probedFingerprint) {
+      logger.warn("TLS fingerprint not configured", {
+        server,
+        fingerprint: `sha256:${probedFingerprint}`,
+        set: `WIRED_TLS_FINGERPRINT=sha256:${probedFingerprint}`,
+        hint: "Add this line to .env and restart the bot.",
+      });
+    } else {
+      logger.warn("TLS fingerprint not configured and server certificate could not be read", {
+        server,
+        error: fingerprintProbeError ?? "unknown error",
+        hint: isLoopbackHost(config.wired.host)
+          ? "Inside Docker, localhost is the container itself; set WIRED_SERVER_URL to host.docker.internal or the Wired server host."
+          : "Check WIRED_SERVER_URL and that the Wired server is reachable from this container.",
+      });
+    }
+  }
   logger.info("starting", {
     mode,
     server: `${config.wired.host}:${config.wired.port}`,
@@ -166,18 +225,6 @@ async function main(): Promise<void> {
     allowWrite: config.allowWrite,
     allowNews: config.allowNews,
   });
-  if (!config.wired.tls.fingerprintSha256 && !config.wired.tls.insecure && !config.wired.tls.ca) {
-    try {
-      const fingerprint = await probeTlsFingerprint(fingerprintProbeFromConfig(config.wired));
-      logger.warn("TLS fingerprint is not set; server certificate sha256", {
-        server: `${config.wired.host}:${config.wired.port}`,
-        fingerprint: `sha256:${fingerprint}`,
-        set: `WIRED_TLS_FINGERPRINT=sha256:${fingerprint}`,
-      });
-    } catch (error) {
-      logger.debug("TLS fingerprint probe failed", { error: error instanceof Error ? error.message : String(error) });
-    }
-  }
 
   if (mode === "stream-demo") {
     const text = parsed.text ?? "wired-bot stream demo: coalesced edits with a shared Wired edit cadence.";

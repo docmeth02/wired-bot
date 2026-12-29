@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import { connect as tlsConnect } from "node:tls";
@@ -87,4 +88,39 @@ export function loadFingerprintClientConfig(
     defaultEnvFiles: [path.resolve(cwd, ".env")],
     envFileFallbackDir: cwd,
   });
+}
+
+export function isLoopbackHost(host: string): boolean {
+  return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(host.toLowerCase());
+}
+
+export function isRunningInContainer(): boolean {
+  return existsSync("/.dockerenv") || existsSync("/run/.containerenv");
+}
+
+export interface TlsFingerprintProbeResult {
+  fingerprint: string;
+  host: string;
+  usedDockerHostFallback: boolean;
+}
+
+/**
+ * Probe the configured server. Inside a container, localhost points at the container itself;
+ * retry via host.docker.internal (mapped by Compose/Docker Desktop) when loopback probe fails.
+ */
+export async function probeTlsFingerprintWithDockerFallback(
+  config: WiredClientConfig,
+  timeoutCapMs = 5000,
+): Promise<TlsFingerprintProbeResult> {
+  try {
+    const fingerprint = await probeTlsFingerprint(fingerprintProbeFromConfig(config, timeoutCapMs));
+    return { fingerprint, host: config.host, usedDockerHostFallback: false };
+  } catch (error) {
+    if (!isRunningInContainer() || !isLoopbackHost(config.host)) throw error;
+    const fallbackHost = "host.docker.internal";
+    const fingerprint = await probeTlsFingerprint(
+      fingerprintProbeFromConfig({ ...config, host: fallbackHost }, timeoutCapMs),
+    );
+    return { fingerprint, host: fallbackHost, usedDockerHostFallback: true };
+  }
 }

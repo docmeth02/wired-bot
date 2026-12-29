@@ -25,6 +25,13 @@ export interface BotConfig {
   allowNews: boolean;
   dryRunDefault: boolean;
   stateDb: string;
+  dataDir: string;
+  plugins: {
+    dir: string;
+    enabled: string[];
+    timeoutMs: number;
+    commandPrefix: string;
+  };
   streaming: {
     cadenceMs: number;
     editBudget: number;
@@ -363,6 +370,23 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
   const allowNews = parseBool(env.BOT_ALLOW_NEWS);
   const dryRunDefault = parseBool(env.BOT_DRY_RUN);
   const stateDb = path.resolve(cwd, env.BOT_STATE_DB?.trim() || "./state.db");
+  const dataDir = path.resolve(cwd, env.BOT_DATA_DIR?.trim() || "./data");
+  const pluginNames =
+    env.BOT_PLUGINS === undefined
+      ? ["echo"]
+      : parseCsv(env.BOT_PLUGINS).map((name) => name.toLowerCase());
+  for (const name of pluginNames) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) {
+      throw new WiredError("CONFIG_ERROR", `Invalid plugin name in BOT_PLUGINS: ${name}`);
+    }
+  }
+  const uniquePluginNames = [...new Set(pluginNames)];
+  const commandPrefixRaw = env.BOT_COMMAND_PREFIX === undefined ? "!" : env.BOT_COMMAND_PREFIX.trim();
+  if (!commandPrefixRaw || /[\s\u0000-\u001F\u007F-\u009F]/.test(commandPrefixRaw)) {
+    throw new WiredError("CONFIG_ERROR", "BOT_COMMAND_PREFIX must be a non-empty string without whitespace/control characters");
+  }
+  const pluginsDir = path.resolve(cwd, env.BOT_PLUGINS_DIR?.trim() || "./plugins");
+  const pluginTimeoutMs = parseInteger(env, "BOT_PLUGIN_TIMEOUT_MS", 10_000, 0, 600_000);
   const defaultPreset = (env.BOT_LLM_DEFAULT_PRESET?.trim() || "default").toLowerCase();
   const envEffortLevels = env.BOT_LLM_EFFORT_LEVELS === undefined
     ? undefined
@@ -421,6 +445,13 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
     allowNews,
     dryRunDefault,
     stateDb,
+    dataDir,
+    plugins: {
+      dir: pluginsDir,
+      enabled: uniquePluginNames,
+      timeoutMs: pluginTimeoutMs,
+      commandPrefix: commandPrefixRaw,
+    },
     streaming: {
       cadenceMs: parseInteger(env, "BOT_STREAM_CADENCE_MS", 2400, 0, 3_600_000),
       editBudget: parseInteger(env, "BOT_EDIT_BUDGET_PER_WINDOW", 27, 1, 1000),

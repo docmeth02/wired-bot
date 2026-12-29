@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { WiredError, type EntryInfo, type HubEvent, type UserInfo } from "@wired/client";
+import { WiredError, type EntryInfo, type HubEvent, type PictureInfo, type UserInfo, type WiredClient } from "@wired/client";
 import { AdminController, adminStatusSummary, type AdminActions } from "./admin.ts";
 import { createBudgets, systemClock, type BotBudgets, type Clock } from "./budget.ts";
 import type { BotConfig } from "./config.ts";
 import { LlmClient, LlmError, type ChatMessage, type LlmMetrics } from "./llm.ts";
 import type { Logger } from "./log.ts";
+import type { PluginMessageEvent, PluginSender } from "./plugin.ts";
+import { PluginHost } from "./plugin-host.ts";
 import {
   allowedEffortChoices,
   conversationAllowed,
@@ -16,6 +18,7 @@ import {
   effectiveWakePrefixes,
   extractMention,
   getRuntimeSettings,
+  isAdminUser,
   NEWS_CONVERSATION,
   parseAdminCommand,
   resolveNewsAdminAuthor,
@@ -40,6 +43,8 @@ export interface BotOptions {
   budgets?: BotBudgets;
   llm?: LlmClient;
   renderer?: WiredRenderer;
+  /** Full Wired client for plugins; required for plugin commands in run/dry-run. */
+  client?: WiredClient;
 }
 
 interface TriggerJob {
@@ -80,21 +85,35 @@ function readEntryInfo(value: unknown): EntryInfo | undefined {
   if (!("login" in value) || typeof value.login !== "string") return undefined;
   if (!("time" in value) || typeof value.time !== "string") return undefined;
   if (!("type" in value) || typeof value.type !== "string") return undefined;
-  const entry: EntryInfo = {
-    conversation: value.conversation,
-    id: value.id,
-    type: value.type,
-    time: value.time,
-    nick: value.nick,
-    login: value.login,
-    text: value.text,
+  // Preserve the full parsed EntryInfo (pictures, style, reactions, board metadata) for plugins.
+  return { ...(value as EntryInfo) };
+}
+
+function readPictures(value: unknown): PictureInfo[] {
+  if (!Array.isArray(value)) return [];
+  const pictures: PictureInfo[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const candidate = item as Record<string, unknown>;
+    if (typeof candidate.id !== "string") continue;
+    pictures.push({ ...(candidate as unknown as PictureInfo) });
+  }
+  return pictures;
+}
+
+function pluginSender(
+  user: UserInfo | undefined,
+  fallback: { uid?: number; login?: string; nick: string },
+  config: BotConfig,
+): PluginSender {
+  const uid = user?.id ?? fallback.uid;
+  const login = user?.login ?? fallback.login;
+  return {
+    ...(uid !== undefined ? { uid } : {}),
+    ...(login !== undefined ? { login } : {}),
+    nick: user?.nick ?? fallback.nick,
+    admin: isAdminUser(user, config),
   };
-  if ("reply" in value && typeof value.reply === "string") entry.reply = value.reply;
-  if ("edited" in value && typeof value.edited === "string") entry.edited = value.edited;
-  if ("deleted" in value && value.deleted === true) entry.deleted = true;
-  if ("title" in value && typeof value.title === "string") entry.title = value.title;
-  if ("replies" in value && typeof value.replies === "number") entry.replies = value.replies;
-  return entry;
 }
 
 function compareEntryIds(a: string, b: string): number {
@@ -133,6 +152,7 @@ export class WiredBot {
   private readonly tools: ReadOnlyTools;
   private readonly renderer?: WiredRenderer;
   private readonly admin: AdminController;
+  private readonly plugins?: PluginHost;
   private readonly queue: TriggerJob[] = [];
   private readonly lastTriggerAt = new Map<string, number>();
   private draining = false;
@@ -170,10 +190,20 @@ export class WiredBot {
       });
     }
     this.admin = new AdminController(this.config, this.state, this.adminActions(), this.logger, this.mode === "dry-run");
+    if (options.mode !== "observe" && options.client) {
+      this.plugins = new PluginHost({
+        config: this.config,
+        mode: options.mode === "dry-run" ? "dry-run" : "run",
+        client: options.client,
+        budgets: this.budgets,
+        logger: this.logger,
+      });
+    }
   }
 
   async start(): Promise<void> {
     this.abort = new AbortController();
+    await this.plugins?.load();
     if (this.config.icon) {
       this.port.rememberProfile({ icon: 0, iconImageBase64: this.config.icon.base64 });
     }
@@ -224,6 +254,7 @@ export class WiredBot {
     this.queue.length = 0;
     this.abort?.abort();
     this.renderer?.stop();
+    void this.plugins?.dispose();
     this.port.stop();
   }
 
@@ -308,6 +339,7 @@ export class WiredBot {
       });
       return;
     }
+    await this.plugins?.dispatchRaw(event);
     switch (event.type) {
       case "connection":
         await this.handleConnectionEvent(event);
@@ -315,14 +347,20 @@ export class WiredBot {
       case "chat":
         await this.handleChatEvent(event);
         return;
+      case "action":
+        await this.handleActionEvent(event);
+        return;
       case "private_message":
         await this.handlePrivateMessage(event);
         return;
       case "entry_added":
-        this.handleBoardEntry(event);
+        await this.handleBoardEntry(event);
         return;
       case "entry_changed":
-        this.handleEntryChanged(event);
+        await this.handleEntryChanged(event);
+        return;
+      case "entry_removed":
+        await this.handleEntryRemovedEvent(event);
         return;
       case "news_posted":
         await this.handleNewsPosted(event);
@@ -337,6 +375,10 @@ export class WiredBot {
 
   private async handleConnectionEvent(event: HubEvent): Promise<void> {
     const connectionState = fieldString(event, "state");
+    await this.plugins?.dispatchConnection({
+      ...(connectionState !== undefined ? { state: connectionState } : {}),
+      raw: event,
+    });
     if (connectionState === "ready") {
       this.logger.info("connection ready");
       await this.onReady();
@@ -347,6 +389,14 @@ export class WiredBot {
   }
 
   private async handleChatEvent(event: HubEvent): Promise<void> {
+    await this.handleChatLikeEvent(event, false);
+  }
+
+  private async handleActionEvent(event: HubEvent): Promise<void> {
+    await this.handleChatLikeEvent(event, true);
+  }
+
+  private async handleChatLikeEvent(event: HubEvent, isAction: boolean): Promise<void> {
     const chatId = fieldNumber(event, "chat");
     const senderUid = fieldNumber(event, "user");
     const message = fieldString(event, "message");
@@ -356,24 +406,56 @@ export class WiredBot {
     if (chatId !== 1) this.state.touchPrivateChat(chatId, this.clock.now());
     const sender = this.port.getUser(senderUid) ?? { id: senderUid };
     const conversation = conversationForChat(chatId);
-    const runtime = getRuntimeSettings(this.state);
+    const entryId = fieldString(event, "id");
+    const time = fieldString(event, "time") ?? new Date(this.clock.now()).toISOString();
+    const senderNick = sender.nick ?? `uid:${senderUid}`;
+    const reply = fieldString(event, "reply");
 
-    if (parseAdminCommand(message, this.config.admin.prefix) !== undefined) {
+    if (!isAction && parseAdminCommand(message, this.config.admin.prefix) !== undefined) {
       const adminResult = await this.admin.handle(message, sender, "public");
       if (adminResult.handled) {
         if (adminResult.reply) await this.sendAdminReply(senderUid, chatId, adminResult.reply);
         return;
       }
     }
+    const dedupe = entryId
+      ? `${isAction ? "action" : "chat"}:${chatId}:${entryId}`
+      : `${isAction ? "action" : "chat"}:${chatId}:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
+    if (!this.state.markProcessed(dedupe)) return;
+
+    const pluginEvent: PluginMessageEvent = {
+      source: "chat",
+      conversation,
+      chatId,
+      ...(entryId !== undefined ? { entryId } : {}),
+      ...(reply !== undefined ? { replyEntryId: reply } : {}),
+      sender: pluginSender(sender, { uid: senderUid, login: sender.login, nick: senderNick }, this.config),
+      text: message,
+      isEdit: false,
+      ...(isAction ? { isAction: true } : {}),
+      time,
+      pictures: readPictures(event.pictures),
+      raw: event,
+    };
+    if (await this.plugins?.dispatchMessage(pluginEvent)) {
+      this.state.recordMessage({
+        conversation,
+        ...(entryId !== undefined ? { entryId } : {}),
+        senderUid,
+        ...(sender.login !== undefined ? { senderLogin: sender.login } : {}),
+        senderNick,
+        kind: isAction ? "action" : "chat",
+        text: message,
+        at: time,
+      });
+      if (entryId) this.updateLastEntry(conversation, entryId);
+      return;
+    }
+    if (isAction) return;
+
+    const runtime = getRuntimeSettings(this.state);
     if (!runtime.enabled) return;
     if (!conversationAllowed(this.config, runtime, conversation)) return;
-    const entryId = fieldString(event, "id");
-    const time = fieldString(event, "time") ?? new Date(this.clock.now()).toISOString();
-    const dedupe = entryId
-      ? `chat:${chatId}:${entryId}`
-      : `chat:${chatId}:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
-    if (!this.state.markProcessed(dedupe)) return;
-    const senderNick = sender.nick ?? `uid:${senderUid}`;
     const rowId = this.state.recordMessage({
       conversation,
       ...(entryId !== undefined ? { entryId } : {}),
@@ -386,7 +468,6 @@ export class WiredBot {
     });
     if (entryId) this.updateLastEntry(conversation, entryId);
 
-    const reply = fieldString(event, "reply");
     const replyToBot = reply !== undefined && this.state.isOwnEntry(reply);
     let mentioned = false;
     let cleaned = "";
@@ -435,7 +516,8 @@ export class WiredBot {
     if (senderUid === this.port.selfUid) return;
     const sender = this.port.getUser(senderUid) ?? { id: senderUid };
     const conversation = conversationForDm(senderUid);
-    const runtime = getRuntimeSettings(this.state);
+    const time = fieldString(event, "time") ?? new Date(this.clock.now()).toISOString();
+    const senderNick = sender.nick ?? `uid:${senderUid}`;
 
     if (parseAdminCommand(message, this.config.admin.prefix) !== undefined) {
       const adminResult = await this.admin.handle(message, sender, "dm");
@@ -444,12 +526,35 @@ export class WiredBot {
         return;
       }
     }
-    if (!runtime.enabled) return;
-    if (!conversationAllowed(this.config, runtime, conversation)) return;
-    const time = fieldString(event, "time") ?? new Date(this.clock.now()).toISOString();
     const dedupe = `dm:${senderUid}:${time}:${hashText(message).slice(0, 16)}`;
     if (!this.state.markProcessed(dedupe)) return;
-    const senderNick = sender.nick ?? `uid:${senderUid}`;
+    const pluginEvent: PluginMessageEvent = {
+      source: "dm",
+      conversation,
+      userId: senderUid,
+      sender: pluginSender(sender, { uid: senderUid, login: sender.login, nick: senderNick }, this.config),
+      text: message,
+      isEdit: false,
+      time,
+      pictures: readPictures(event.pictures),
+      raw: event,
+    };
+    if (await this.plugins?.dispatchMessage(pluginEvent)) {
+      this.state.recordMessage({
+        conversation,
+        senderUid,
+        ...(sender.login !== undefined ? { senderLogin: sender.login } : {}),
+        senderNick,
+        kind: "dm",
+        text: message,
+        at: time,
+      });
+      return;
+    }
+
+    const runtime = getRuntimeSettings(this.state);
+    if (!runtime.enabled) return;
+    if (!conversationAllowed(this.config, runtime, conversation)) return;
     const rowId = this.state.recordMessage({
       conversation,
       senderUid,
@@ -475,13 +580,43 @@ export class WiredBot {
     });
   }
 
-  private handleBoardEntry(event: HubEvent): void {
+  private async handleBoardEntry(event: HubEvent): Promise<void> {
     const entry = readEntryInfo(event.entry);
     if (!entry || entry.deleted || entry.edited) return;
     if (!/^(?:b|t)\d+$/.test(entry.conversation)) return;
     if (entry.login.toLowerCase() === this.config.wired.username.toLowerCase()) return;
     const topicId = entry.conversation.startsWith("b") ? entry.id : entry.conversation.slice(1);
     const historyConversation = `t${topicId}`;
+    const dedupe = `entry:${entry.conversation}:${entry.id}`;
+    if (!this.state.markProcessed(dedupe)) return;
+    const sender = this.port.getUsers().find((candidate) => candidate.login === entry.login);
+    const pluginEvent: PluginMessageEvent = {
+      source: "board",
+      conversation: historyConversation,
+      entryId: entry.id,
+      ...(entry.reply !== undefined ? { replyEntryId: entry.reply } : {}),
+      sender: pluginSender(sender, { login: entry.login, nick: entry.nick }, this.config),
+      text: entry.text,
+      isEdit: false,
+      time: entry.time,
+      pictures: entry.pictures ?? [],
+      raw: event,
+    };
+    if (await this.plugins?.dispatchMessage(pluginEvent)) {
+      this.state.recordMessage({
+        conversation: historyConversation,
+        entryId: entry.id,
+        ...(sender !== undefined ? { senderUid: sender.id } : {}),
+        senderNick: entry.nick,
+        senderLogin: entry.login,
+        kind: "board",
+        text: entry.text,
+        at: entry.time,
+      });
+      this.updateLastEntry(historyConversation, entry.id);
+      return;
+    }
+
     const runtime = getRuntimeSettings(this.state);
     if (!runtime.enabled) return;
     if (
@@ -490,8 +625,6 @@ export class WiredBot {
     ) {
       return;
     }
-    const dedupe = `entry:${entry.conversation}:${entry.id}`;
-    if (!this.state.markProcessed(dedupe)) return;
     const rowId = this.state.recordMessage({
       conversation: historyConversation,
       entryId: entry.id,
@@ -530,9 +663,24 @@ export class WiredBot {
     if (accepted) this.state.markProcessed(`trigger:${historyConversation}:${entry.id}`);
   }
 
-  private handleEntryChanged(event: HubEvent): void {
+  private async handleEntryRemovedEvent(event: HubEvent): Promise<void> {
+    const conversation = fieldString(event, "conversation");
+    const entryId = fieldString(event, "id");
+    if (!conversation || !entryId) return;
+    const replies = fieldNumber(event, "replies");
+    const last = fieldString(event, "last");
+    await this.plugins?.dispatchEntryRemoved({
+      conversation,
+      entryId,
+      ...(replies !== undefined ? { replies } : {}),
+      ...(last !== undefined ? { last } : {}),
+      raw: event,
+    });
+  }
+
+  private async handleEntryChanged(event: HubEvent): Promise<void> {
     const entry = readEntryInfo(event.entry);
-    if (!entry || entry.deleted) return;
+    if (!entry) return;
     if (entry.login.toLowerCase() === this.config.wired.username.toLowerCase()) return;
     const isChat = entry.conversation === "c1";
     if (!isChat && !/^(?:b|t)\d+$/.test(entry.conversation)) return;
@@ -541,6 +689,45 @@ export class WiredBot {
       : entry.conversation.startsWith("b")
         ? `t${entry.id}`
         : `t${entry.conversation.slice(1)}`;
+    if (entry.deleted) {
+      await this.plugins?.dispatchEntryRemoved({
+        conversation: historyConversation,
+        entryId: entry.id,
+        raw: event,
+      });
+      return;
+    }
+    const editKey = `entry-edit:${historyConversation}:${entry.id}:${hashText(entry.text)}`;
+    if (!this.state.markProcessed(editKey)) return;
+    const sender = this.port.getUsers().find((candidate) => candidate.login === entry.login);
+    const pluginEvent: PluginMessageEvent = {
+      source: isChat ? "chat" : "board",
+      conversation: historyConversation,
+      ...(isChat ? { chatId: 1 } : {}),
+      entryId: entry.id,
+      ...(entry.reply !== undefined ? { replyEntryId: entry.reply } : {}),
+      sender: pluginSender(sender, { login: entry.login, nick: entry.nick }, this.config),
+      text: entry.text,
+      isEdit: true,
+      time: entry.time,
+      pictures: entry.pictures ?? [],
+      raw: event,
+    };
+    if (await this.plugins?.dispatchMessage(pluginEvent)) {
+      this.state.recordMessage({
+        conversation: historyConversation,
+        entryId: entry.id,
+        ...(sender !== undefined ? { senderUid: sender.id } : {}),
+        senderNick: entry.nick,
+        senderLogin: entry.login,
+        kind: isChat ? "chat" : "board",
+        text: entry.text,
+        at: entry.time,
+      });
+      if (isChat) this.updateLastEntry(historyConversation, entry.id);
+      return;
+    }
+
     const runtime = getRuntimeSettings(this.state);
     if (!runtime.enabled) return;
     if (isChat) {
@@ -551,9 +738,6 @@ export class WiredBot {
     ) {
       return;
     }
-    const editKey = `entry-edit:${historyConversation}:${entry.id}:${hashText(entry.text)}`;
-    if (!this.state.markProcessed(editKey)) return;
-    const sender = this.port.getUsers().find((candidate) => candidate.login === entry.login);
     const rowId = this.state.recordMessage({
       conversation: historyConversation,
       entryId: entry.id,
@@ -606,6 +790,26 @@ export class WiredBot {
     if (nick === this.config.wired.nick && this.state.hasNewsSeen(hashText(post), "own-text")) return;
     const dedupe = `news:${hashText(`${nick}|${time ?? ""}|${post}`)}`;
     if (!this.state.markProcessed(dedupe)) return;
+    const pluginEvent: PluginMessageEvent = {
+      source: "news",
+      conversation: NEWS_CONVERSATION,
+      sender: pluginSender(undefined, { nick }, this.config),
+      text: post,
+      isEdit: false,
+      time: time ?? new Date(this.clock.now()).toISOString(),
+      pictures: [],
+      raw: event,
+    };
+    if (await this.plugins?.dispatchMessage(pluginEvent)) {
+      this.state.recordMessage({
+        conversation: NEWS_CONVERSATION,
+        senderNick: nick,
+        kind: "news",
+        text: post,
+        at: time ?? new Date(this.clock.now()).toISOString(),
+      });
+      return;
+    }
     const runtime = getRuntimeSettings(this.state);
     if (!runtime.enabled) return;
     if (!conversationAllowed(this.config, runtime, NEWS_CONVERSATION)) return;

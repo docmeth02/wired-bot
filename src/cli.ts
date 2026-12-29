@@ -247,6 +247,7 @@ async function main(): Promise<void> {
     port,
     logger,
     callLlm: mode === "dry-run" && parsed.callLlm,
+    client,
   });
   let shuttingDown = false;
   const shutdown = (): void => {

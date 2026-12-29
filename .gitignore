@@ -9,3 +9,5 @@ state.db-*
 coverage/
 bot.png
 icon.png
+/plugins/
+/data/

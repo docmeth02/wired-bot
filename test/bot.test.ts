@@ -12,6 +12,7 @@ import {
   type HubEvent,
   type NewsItem,
   type UserInfo,
+  type WiredClient,
 } from "@wired/client";
 import { WiredBot, type BotMode } from "../src/bot.ts";
 import { createLogger } from "../src/log.ts";
@@ -206,14 +207,23 @@ function setup(
   port: FakeWiredPort,
   mode: BotMode,
   overrides: Record<string, string> = {},
-  extra: { callLlm?: boolean; clock?: FakeClock } = {},
+  extra: { callLlm?: boolean; clock?: FakeClock; client?: WiredClient } = {},
 ) {
   const config = makeConfig(overrides);
   const state = new BotState(":memory:", 50);
   const clock = extra.clock ?? new FakeClock();
   const lines: string[] = [];
   const logger = createLogger("test", true, (line) => lines.push(line));
-  const bot = new WiredBot({ config, mode, state, port, logger, clock, callLlm: extra.callLlm });
+  const bot = new WiredBot({
+    config,
+    mode,
+    state,
+    port,
+    logger,
+    clock,
+    callLlm: extra.callLlm,
+    ...(extra.client !== undefined ? { client: extra.client } : {}),
+  });
   return { bot, state, clock, lines };
 }
 
@@ -249,6 +259,40 @@ describe("WiredBot orchestration", () => {
     expect(planned.every((line) => line.includes('"conversation":"c1"'))).toBe(true);
     expect(lines.some((line) => line.includes("dry-run would send admin reply"))).toBe(true);
     expect(port.calls).toHaveLength(0);
+  });
+
+  test("plugin command consumes !echo without triggering the LLM", async () => {
+    const port = new FakeWiredPort();
+    port.addUser(user);
+    port.getChat(1)?.members.add(5);
+    const dataDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const client = {
+      hasCapability: () => true,
+      hasCapabilityVersion: () => true,
+    } as unknown as WiredClient;
+    const { bot, state, lines } = setup(
+      port,
+      "dry-run",
+      { BOT_PLUGINS: "echo", BOT_DATA_DIR: dataDir },
+      { client },
+    );
+    const started = bot.start();
+    try {
+      port.pushEvent(event("chat", { chat: 1, user: 5, message: "!echo hello", id: "41", time: "t1" }));
+      port.pushEvent(event("chat", { chat: 1, user: 5, message: "@wiredbot sentinel", id: "42", time: "t2" }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitFor(
+        () =>
+          lines.some((line) => line.includes("plugin dry-run would write")) &&
+          lines.some((line) => line.includes("dry-run would call LLM")),
+      );
+      await stopBot(bot, started);
+      expect(lines.filter((line) => line.includes("dry-run would call LLM"))).toHaveLength(1);
+      expect(lines.some((line) => line.includes('"plugin":"echo"'))).toBe(true);
+      expect(state.getMessages("c1", 50).some((row) => row.entryId === "41" && row.text === "!echo hello")).toBe(true);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   test("triggers are case-insensitive for nick and wake prefixes", async () => {

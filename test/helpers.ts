@@ -13,6 +13,7 @@ export function makeConfig(overrides: Record<string, string> = {}): BotConfig {
     BOT_ALLOW_WRITE: "1",
     BOT_ALLOW_NEWS: "1",
     BOT_STATE_DB: ":memory:",
+    BOT_PLUGINS: "",
     BOT_ADMIN_ALLOWLIST: "admin",
     BOT_ADMIN_PREFIX: "!bot",
     BOT_WAKE_PREFIXES: "!bot",

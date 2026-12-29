@@ -9,8 +9,9 @@ A chat bot for [Wired](https://github.com/docmeth02/wired-mcp) servers, written 
 - Streams replies using Wired `EDIT` commands with a shared per-account cadence, coalesced updates, and `541` retry handling.
 - Supports OpenAI-compatible streaming chat completions, tool calling, prompt-cache keys, and configurable reasoning effort.
 - Keeps conversation context, deduplication state, cooldowns, audit metadata, and settings in SQLite.
-- Includes optional read-only tools for looking up users, boards, news, entries, and earlier messages.
-- Provides allowlisted Wired-admin controls through DM commands (`!bot status`, `!bot enable`, `!bot effort`, and more).
+ - Includes optional read-only tools for looking up users, boards, news, entries, and earlier messages.
+ - Provides allowlisted Wired-admin controls through DM commands (`!bot status`, `!bot enable`, `!bot effort`, and more).
+ - Loads built-in and local plugins: plugins can listen to any chat/event, register commands like `!echo`, and use the full `@wired/client` API (including picture uploads).
 
 Wired writes are **off by default**. Set `WIRED_ALLOW_WRITE=1` only when you want the bot to participate; use `dry-run` or `observe` first.
 
@@ -157,7 +158,9 @@ docker compose -f compose.yaml -f compose.icon.yaml up -d
 
 For a plain `docker run`, mount it explicitly, for example `-v "$PWD/your-icon.png:/app/icon.png:ro"` with `BOT_ICON_PATH=/app/icon.png`.
 
-The image runs as the non-root `bun` user, stores state in `/data/state.db`, and uses a persistent volume. Pass configuration through environment variables or `--env-file .env`. The container does not bake in any secrets or `.env`.
+ The image runs as the non-root `bun` user, stores state in `/data/state.db`, and uses a persistent volume. Pass configuration through environment variables or `--env-file .env`. The container does not bake in any secrets or `.env`.
+
+Local plugins are not baked into the image. Compose mounts `./plugins` read-only at `/app/plugins`; plugin data goes under `/data/plugins/<name>` on the persistent volume. Set `BOT_PLUGINS=echo,imagebot` in `.env` to enable a mounted plugin named `plugins/imagebot.ts`.
 
 GitHub Actions runs typecheck/tests and builds a multi-architecture image (`linux/amd64`, `linux/arm64`). Pushes to `main`, version tags, and manual runs publish to GHCR:
 
@@ -166,6 +169,59 @@ docker pull ghcr.io/docmeth02/wired-bot:latest
 ```
 
 Pull requests build the image without pushing it.
+
+ ## Plugins
+
+Plugins are trusted local code loaded at startup from `BOT_PLUGINS` (comma-separated names; default `echo`). Built-in plugins live in `src/plugins/`; external plugins are `<BOT_PLUGINS_DIR>/<name>.ts` (or `.js`), default `./plugins`. Missing or invalid plugins abort startup instead of being silently ignored. Set `BOT_PLUGINS=` (empty) to disable plugins.
+
+Built-in `echo`:
+
+```text
+!echo hello world
+```
+
+`!echo` works in public chat, private chats, DMs, and board/topic entries. A matched plugin command is consumed and does not trigger the LLM.
+
+A plugin module default-exports an object:
+
+```ts
+import type { BotPlugin } from "../src/plugin.ts";
+
+export default {
+  name: "ping",
+  version: "1.0.0",
+  setup(ctx) {
+    ctx.command("ping", async (_invocation, event) => {
+      await ctx.actions.reply(event, "pong");
+    });
+    ctx.on("message", async (event) => {
+      if (event.text.includes("hello")) {
+        await ctx.actions.reply(event, "hi!");
+        return true; // consume: skip remaining plugins and the LLM trigger
+      }
+    });
+  },
+} satisfies BotPlugin;
+```
+
+Plugin context:
+
+- `ctx.client`: the full `WiredClient` from `@wired/client`, exposing every Wired feature (messages, boards, edits, reactions, entries, profiles, settings, picture upload/download, transfers, `fence(...)`, users/chats state, etc.). Plugins are trusted code; direct client calls bypass action gates.
+- `ctx.actions`: gated convenience wrappers for `sendChat`, `sendPrivate`, `writeBoard`, `reply`, `editEntry`, `deleteEntry`, `react`, `uploadPicture`, and `downloadPicture`. They sanitize text and enforce `mode`/`WIRED_ALLOW_WRITE`; dry-run logs instead of writing.
+- `ctx.on("message")`: normalized messages from public chats, private chats, DMs, and boards/topics, including edits and action (`/me`) events. Returns `true` to consume.
+- `ctx.on("entryRemoved" | "connection" | "raw")`: deleted entries, connection state, and every raw `HubEvent` from the client.
+- `ctx.command(name, handler, { adminOnly? })`: registers `!name` (prefix from `BOT_COMMAND_PREFIX`, default `!`). `!name` is case-insensitive; `adminOnly` requires a Wired admin in `BOT_ADMIN_ALLOWLIST` with the server `admin` flag.
+- `ctx.isAdmin(sender)`, `ctx.dataDir` (`<BOT_DATA_DIR>/plugins/<name>`), `ctx.logger`, and `ctx.mode` (`run` or `dry-run`).
+
+Message handlers run after self-filtering and core admin commands, before runtime/target filters and the LLM trigger, so plugins can listen to any chat even when the bot's LLM is disabled. Plugin errors are logged per plugin and do not crash the bot or the event loop; `BOT_PLUGIN_TIMEOUT_MS` (default 10000, `0` disables) bounds each handler.
+
+### Pictures in plugins
+
+`ctx.actions.reply(event, text, { pictures })` accepts `{ name, data: Buffer }` items. Each picture is uploaded with `client.attachPicture(name, data)` first (requires the Wired `pictures` capability and `WIRED_ALLOW_WRITE=1`), then sent in one message with the Wired `pictures` attribute. Multiple pictures are joined in one message; `ME` actions cannot carry pictures; text may be empty only when pictures are present. Uploads are skipped in dry-run. Incoming messages expose `event.pictures` (`PictureInfo[]`), and `ctx.actions.downloadPicture(id)` calls `client.getPicture(id)`. Wired picture ids are short-lived, so plugins should store image bytes or files and upload again for each post.
+
+### Local plugin example (excluded from git/Docker)
+
+A personal plugin can live in `plugins/` (ignored by git and Docker builds; `data/` is ignored too). For example, a local `plugins/imagebot.ts` can keep `images.json` plus `images/` under `ctx.dataDir` (persisted at `/data/plugins/imagebot` in Docker), listen for `:name:` markers with `ctx.on("message")`, and expose `!imgadd`, `!imgremove`, `!imglist`, and `!imghelp` via `ctx.command`. Markers upload stored bytes through `ctx.actions.reply(event, "", { pictures })`. Enable it with `BOT_PLUGINS=echo,imagebot`.
 
 ## Triggers and admin
 
@@ -177,11 +233,13 @@ Pull requests build the image without pushing it.
 ## Project layout
 
 ```
-src/            Bot runtime, LLM adapter, renderer, policy, state, CLI
-test/           Offline unit/mock tests (optional local live test)
+ src/            Bot runtime, LLM adapter, renderer, policy, state, CLI, plugin host
+ src/plugins/    Built-in plugins (echo)
+ test/           Offline unit/mock tests (optional local live test)
+ plugins/        Local/external plugins, ignored by git and Docker (created by user)
 vendor/         Vendored @wired/client for standalone builds
 Dockerfile      Multi-stage container image
-compose*.yaml   Docker Compose setup (published image + local build overlay)
+ compose*.yaml   Docker Compose setup (published image, local build overlay, optional icon, plugin mount)
 .github/        GitHub Actions test and Docker build workflow
 ```
 

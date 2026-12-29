@@ -6,10 +6,12 @@ services:
       - .env
     environment:
       BOT_STATE_DB: /data/state.db
+      BOT_DATA_DIR: /data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - wired-bot-data:/data
+      - ./plugins:/app/plugins:ro
 
 volumes:
   wired-bot-data:

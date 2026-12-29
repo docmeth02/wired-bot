@@ -13,8 +13,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json bun.lock ./
 COPY vendor ./vendor
 COPY src ./src
-RUN mkdir -p /data && chown -R bun:bun /app /data
+RUN mkdir -p /data /app/plugins && chown -R bun:bun /app /data
 ENV BOT_STATE_DB=/data/state.db
+ENV BOT_DATA_DIR=/data
 VOLUME ["/data"]
 USER bun
 CMD ["bun", "run", "src/cli.ts", "run"]

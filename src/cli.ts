@@ -1,0 +1,194 @@
+#!/usr/bin/env bun
+import { WiredClient, WiredError } from "@wired/client";
+import { WiredBot, type BotMode } from "./bot.ts";
+import { createBudgets, systemClock } from "./budget.ts";
+import type { BotConfig } from "./config.ts";
+import { loadBotConfig } from "./config.ts";
+import { createLogger, type Logger } from "./log.ts";
+import { WiredRenderer } from "./renderer.ts";
+import { BotState } from "./state.ts";
+import { createWiredPort } from "./wired-port.ts";
+
+const APP_NAME = "wired-bot";
+const APP_VERSION = "0.1.0";
+
+interface CliArgs {
+  mode?: string;
+  callLlm: boolean;
+  text?: string;
+  cleanup: boolean;
+  help: boolean;
+}
+
+function parseArgs(argv: string[]): CliArgs {
+  const args: CliArgs = { callLlm: false, cleanup: false, help: false };
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === "--help" || arg === "-h") {
+      args.help = true;
+    } else if (arg === "--call-llm") {
+      args.callLlm = true;
+    } else if (arg === "--cleanup") {
+      args.cleanup = true;
+    } else if (arg === "--text") {
+      const value = argv[index + 1];
+      if (value === undefined) throw new WiredError("USAGE", "--text requires a value");
+      args.text = value;
+      index++;
+    } else if (arg.startsWith("-")) {
+      throw new WiredError("USAGE", `Unknown option: ${arg}`);
+    } else if (args.mode === undefined) {
+      args.mode = arg;
+    } else {
+      throw new WiredError("USAGE", `Unexpected argument: ${arg}`);
+    }
+  }
+  return args;
+}
+
+const USAGE = `Usage: bun run src/cli.ts [mode] [options]
+
+Modes:
+  observe        Connect read-only, log event metadata (no message bodies)
+  dry-run        Run trigger/context assembly; no LLM calls or Wired writes unless --call-llm
+  stream-demo    Send a bounded demo entry using the streaming renderer (needs WIRED_ALLOW_WRITE=1)
+  run            Run the bot with LLM replies and admin controls (needs WIRED_ALLOW_WRITE=1)
+
+Options:
+  --call-llm     In dry-run mode only: call the LLM and print prompt/response to the terminal
+  --text <text>  Text for stream-demo
+  --cleanup      stream-demo: delete the demo entry afterwards
+  -h, --help     Show this help
+`;
+
+async function runStreamDemo(config: BotConfig, text: string, cleanup: boolean, logger: Logger): Promise<void> {
+  if (!config.allowWrite) throw new WiredError("WRITE_DISABLED", "stream-demo requires WIRED_ALLOW_WRITE=1");
+  const client = new WiredClient(config.wired, { name: APP_NAME, version: APP_VERSION });
+  const port = createWiredPort(client);
+  const state = new BotState(":memory:");
+  const budgets = createBudgets(config, systemClock);
+  const renderer = new WiredRenderer({ port, config, budgets, state, logger });
+  let entryId: string | undefined;
+  try {
+    port.start();
+    await port.waitUntilReady(30_000);
+    if (!port.isExtended || !port.hasCapability("entries") || !port.hasCapability("change")) {
+      throw new WiredError("CAPABILITY_UNAVAILABLE", "stream-demo requires Wired 1.2 entries + change capabilities");
+    }
+    const session = renderer.createSession({ kind: "chat", chatId: 1, editable: true, conversation: "c1" });
+    const words = text.split(/\s+/).filter((word) => word.length > 0);
+    let partial = "";
+    for (const word of words) {
+      partial = partial.length === 0 ? word : `${partial} ${word}`;
+      session.setText(partial);
+      await systemClock.sleep(Math.min(400, Math.max(50, config.streaming.cadenceMs / 4)));
+    }
+    const result = await session.finish(partial);
+    entryId = result.entryId;
+    process.stdout.write(`${JSON.stringify({ mode: "stream-demo", ...result })}\n`);
+  } finally {
+    if (cleanup && entryId && port.isReady) {
+      try {
+        await client.deleteEntry(entryId);
+        logger.info("deleted demo entry", { entryId });
+      } catch (error) {
+        logger.warn("failed to delete demo entry", { entryId, code: error instanceof WiredError ? error.code : undefined });
+      }
+    }
+    renderer.stop();
+    port.stop();
+    state.close();
+  }
+}
+
+async function main(): Promise<void> {
+  let parsed: CliArgs;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n\n${USAGE}`);
+    process.exit(2);
+  }
+  if (parsed.help) {
+    process.stdout.write(USAGE);
+    return;
+  }
+  const requestedMode = parsed.mode;
+  const validModes = new Set(["observe", "dry-run", "stream-demo", "run"]);
+  if (requestedMode !== undefined && !validModes.has(requestedMode)) {
+    process.stderr.write(`Unknown mode: ${requestedMode}\n\n${USAGE}`);
+    process.exit(2);
+  }
+  let config;
+  try {
+    config = loadBotConfig(process.env, {
+      loadDotEnv: true,
+      requireLlm: requestedMode === "run" || parsed.callLlm,
+    });
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
+
+  const defaultMode: BotMode = config.dryRunDefault ? "dry-run" : config.allowWrite ? "run" : "observe";
+  const mode = (requestedMode ?? defaultMode) as BotMode;
+  if (parsed.callLlm && mode !== "dry-run") {
+    process.stderr.write("--call-llm is only valid with dry-run\n");
+    process.exit(2);
+  }
+  if (mode === "run" && !config.allowWrite) {
+    process.stderr.write("run mode requires WIRED_ALLOW_WRITE=1 (or BOT_ALLOW_WRITE=1)\n");
+    process.exit(1);
+  }
+
+  const logger = createLogger(APP_NAME, config.wired.debug);
+  if (config.wired.tls.insecure) logger.warn("TLS certificate verification is disabled (WIRED_TLS_INSECURE=1)");
+
+  if (mode === "stream-demo") {
+    const text = parsed.text ?? "wired-bot stream demo: coalesced edits with a shared Wired edit cadence.";
+    try {
+      await runStreamDemo(config, text, parsed.cleanup, logger);
+      process.exit(0);
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exit(1);
+    }
+  }
+
+  const client = new WiredClient(config.wired, { name: APP_NAME, version: APP_VERSION });
+  const port = createWiredPort(client);
+  const state = new BotState(mode === "run" ? config.stateDb : ":memory:", config.context.maxMessages);
+  const bot = new WiredBot({
+    config,
+    mode,
+    state,
+    port,
+    logger,
+    callLlm: mode === "dry-run" && parsed.callLlm,
+  });
+  let shuttingDown = false;
+  const shutdown = (): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    bot.stop();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  try {
+    await bot.start();
+  } catch (error) {
+    logger.error("bot stopped with error", {
+      code: error instanceof WiredError ? error.code : undefined,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    process.exitCode = 1;
+  } finally {
+    bot.stop();
+    state.close();
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  process.exit(1);
+});

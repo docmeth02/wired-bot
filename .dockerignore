@@ -1,0 +1,15 @@
+.git
+.github
+node_modules
+**/node_modules
+.env
+.env.*
+state.db
+state.db-*
+test
+*.log
+coverage
+README.md
+compose.yaml
+Dockerfile
+.dockerignore

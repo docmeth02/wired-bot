@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+state.db
+state.db-*
+*.log
+.DS_Store
+coverage/

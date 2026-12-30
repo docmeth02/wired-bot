@@ -1,5 +1,9 @@
 # Plugins
 
+See the [documentation index](README.md) for the other guides and
+[built-in-plugins.md](builtin-plugins.md) for complete examples of the bundled
+plugins.
+
 wired-bot loads plugins at startup. Plugins are trusted local code: they run in
 the bot process, can access the filesystem and environment, and can use the full
 `@wired/client` API. They are not sandboxed.

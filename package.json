@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "fingerprint": "bun run src/cli.ts fingerprint",
+    "plugins": "bun run src/cli.ts plugins",
     "stream-demo": "bun run src/cli.ts stream-demo"
   },
   "dependencies": {

@@ -8,6 +8,7 @@ import type { BotConfig } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
 import type { PluginMessageEvent } from "../src/plugin.ts";
 import { PluginHost } from "../src/plugin-host.ts";
+import { buildMemeUrl } from "../src/plugins/memegen.ts";
 import { FakeClock, makeConfig } from "./helpers.ts";
 
 interface ClientCall {
@@ -393,6 +394,197 @@ describe("plugin host", () => {
     } finally {
       await host.dispose();
       rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("built-in demo plugins", () => {
+  test("help lists commands and plugin metadata", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const client = new FakePluginClient();
+    const { host } = makeHost({ BOT_DATA_DIR: dir, BOT_PLUGINS: "help,dice" }, client);
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("!help"))).toBe(true);
+      expect(client.calls[0]?.text).toContain("!roll");
+      expect(client.calls[0]?.text).toContain("!calc");
+      expect(client.calls[0]?.text).toContain("Loaded plugins: dice, help");
+
+      expect(await host.dispatchMessage(chatEvent("!help roll"))).toBe(true);
+      expect(client.calls[1]?.text).toContain("Roll dice");
+      expect(client.calls[1]?.text).toContain("Plugin: dice");
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("dice evaluates dice and arithmetic without eval", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const client = new FakePluginClient();
+    const { host } = makeHost({ BOT_DATA_DIR: dir, BOT_PLUGINS: "dice" }, client);
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("!roll 2d1+3"))).toBe(true);
+      expect(client.calls[0]?.text).toBe("🎲 2d1+3 = 5 (rolled: 1, 1)");
+      expect(await host.dispatchMessage(chatEvent("!calc 2*(3+4)"))).toBe(true);
+      expect(client.calls[1]?.text).toBe("2*(3+4) = 14");
+      expect(await host.dispatchMessage(chatEvent("!calc 1/0"))).toBe(true);
+      expect(client.calls[2]?.text).toContain("Division by zero");
+      expect(await host.dispatchMessage(chatEvent("!roll calc"))).toBe(true);
+      expect(client.calls[3]?.text).toContain("Invalid dice expression");
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("karma tracks passive increments, queries, and admin reset", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const client = new FakePluginClient();
+    const { host } = makeHost({ BOT_DATA_DIR: dir, BOT_PLUGINS: "karma" }, client);
+    const adminEvent = (text: string) =>
+      chatEvent(text, {
+        sender: { uid: 10, login: "admin", nick: "Admin", admin: true },
+      });
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("alice++"))).toBe(true);
+      expect(client.calls[0]?.text).toBe("alice: 1");
+      expect(await host.dispatchMessage(chatEvent("alice++"))).toBe(true);
+      expect(client.calls[1]?.text).toBe("alice: 2");
+      expect(await host.dispatchMessage(chatEvent("@alice--"))).toBe(true);
+      expect(client.calls[2]?.text).toBe("alice: 1");
+      expect(await host.dispatchMessage(chatEvent("user++"))).toBe(true);
+      expect(client.calls[3]?.text).toContain("cannot change your own karma");
+      expect(await host.dispatchMessage(chatEvent("!karma alice"))).toBe(true);
+      expect(client.calls[4]?.text).toBe("alice: 1");
+      expect(await host.dispatchMessage(adminEvent("!karma reset alice"))).toBe(true);
+      expect(client.calls[5]?.text).toBe("Karma reset for alice.");
+      expect(await host.dispatchMessage(chatEvent("!karma alice"))).toBe(true);
+      expect(client.calls[6]?.text).toBe("alice: 0");
+      expect(await host.dispatchMessage(chatEvent("!karma reset alice"))).toBe(true);
+      expect(client.calls[7]?.text).toContain("permission");
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reminder creates, lists, and cancels persisted reminders", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const client = new FakePluginClient();
+    const { host } = makeHost({ BOT_DATA_DIR: dir, BOT_PLUGINS: "reminder" }, client);
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("!remind 1h check build"))).toBe(true);
+      const created = typeof client.calls[0]?.text === "string" ? client.calls[0].text : "";
+      expect(created).toContain("Reminder set");
+      const id = /\(([a-z0-9]{8})\)/.exec(created)?.[1];
+      expect(id).toBeDefined();
+      expect(await host.dispatchMessage(chatEvent("!reminders"))).toBe(true);
+      expect(client.calls[1]?.text).toContain("check build");
+      expect(await host.dispatchMessage(chatEvent(`!remind cancel ${id}`))).toBe(true);
+      expect(client.calls[2]?.text).toContain("cancelled");
+      expect(await host.dispatchMessage(chatEvent("!reminders"))).toBe(true);
+      expect(client.calls[3]?.text).toBe("No upcoming reminders.");
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("memegen builds URLs, validates, and posts image bytes", async () => {
+    expect(buildMemeUrl("drake", "hello world", "boom")).toBe(
+      "https://api.memegen.link/images/drake/hello_world/boom.png",
+    );
+    expect(() => buildMemeUrl("../bad", "a", "b")).toThrow();
+
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const client = new FakePluginClient();
+    const { host } = makeHost({ BOT_DATA_DIR: dir, BOT_PLUGINS: "memegen" }, client);
+    const originalFetch = globalThis.fetch;
+    const requested: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      requested.push(String(input));
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+      return new Response(png, { status: 200, headers: { "content-type": "image/png", "content-length": String(png.length) } });
+    }) as typeof fetch;
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("!meme drake top;bottom"))).toBe(true);
+      expect(requested).toEqual(["https://api.memegen.link/images/drake/top/bottom.png"]);
+      const attach = client.calls.find((call) => call.op === "attachPicture");
+      expect(attach).toMatchObject({ op: "attachPicture", name: "drake.png", bytes: 11 });
+      expect(client.calls.some((call) => call.op === "sendChat" && call.text === "")).toBe(true);
+      expect(await host.dispatchMessage(chatEvent("!meme"))).toBe(true);
+      expect(client.calls.at(-1)?.op).toBe("sendChat");
+    } finally {
+      globalThis.fetch = originalFetch;
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("plugin discovery and catalog", () => {
+  test("catalog reports built-ins, external overrides, manifests, and invalid entries", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(
+      path.join(pluginsDir, "custom.ts"),
+      `export default {
+        name: "custom",
+        version: "1.0.0",
+        description: "From module",
+        setup(ctx) {
+          ctx.command("ping", async (_inv, event) => {
+            await ctx.actions.reply(event, "pong");
+          }, { description: "Reply pong" });
+        },
+      };`,
+    );
+    writeFileSync(
+      path.join(pluginsDir, "custom.json"),
+      JSON.stringify({ name: "custom", version: "2.0.0", description: "From manifest" }),
+    );
+    writeFileSync(path.join(pluginsDir, "not-plugin.ts"), `export default { name: "not-plugin" };`);
+    const client = new FakePluginClient();
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dataDir, BOT_PLUGINS: "custom", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+    );
+    try {
+      await host.load();
+      const catalog = await host.getCatalog(["custom", "missing"]);
+      const custom = catalog.find((entry) => entry.name === "custom");
+      expect(custom).toMatchObject({
+        valid: true,
+        builtin: false,
+        enabled: true,
+        loaded: true,
+        version: "2.0.0",
+        description: "From manifest",
+      });
+      expect(custom?.commands).toEqual([
+        { name: "ping", plugin: "custom", adminOnly: false, description: "Reply pong" },
+      ]);
+      expect(catalog.find((entry) => entry.name === "echo")).toMatchObject({
+        valid: true,
+        builtin: true,
+        enabled: false,
+        loaded: false,
+      });
+      expect(catalog.find((entry) => entry.name === "missing")).toMatchObject({
+        valid: false,
+        enabled: true,
+        loaded: false,
+      });
+      expect(catalog.find((entry) => entry.name === "not-plugin")).toMatchObject({ valid: false });
+    } finally {
+      await host.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
       rmSync(pluginsDir, { recursive: true, force: true });
     }
   });

@@ -22,6 +22,7 @@ export interface AdminActions {
   status(channel: "dm" | "public"): string;
   say(conversation: string, text: string): Promise<string>;
   postNews(text: string): Promise<string>;
+  plugins(args: string, actor?: string): Promise<string>;
 }
 
 export interface AdminResult {
@@ -54,6 +55,7 @@ const MUTATION_COMMANDS: Record<string, true> = {
   wake: true,
   say: true,
   news: true,
+  plugins: true,
   reset: true,
 };
 
@@ -240,6 +242,14 @@ export class AdminController {
         this.audit(sender, "news", ["news"], message);
         return result;
       }
+      case "plugins": {
+        const sub = args.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+        const reply = await this.actions.plugins(args, actor);
+        if (["enable", "disable", "reset", "clear"].includes(sub)) {
+          this.audit(sender, "plugins", ["plugins"]);
+        }
+        return reply;
+      }
       case "reset": {
         this.state.deleteSetting("runtime");
         this.audit(sender, "reset", ["runtime"]);
@@ -247,7 +257,7 @@ export class AdminController {
       }
       default:
         if (channel === "public") return undefined;
-        return "Unknown command. Use: status, enable, disable, instruction, persona, target, cooldown, model, effort, wake, say, news, reset.";
+        return "Unknown command. Use: status, enable, disable, instruction, persona, target, cooldown, model, effort, wake, say, news, plugins, reset.";
     }
   }
 

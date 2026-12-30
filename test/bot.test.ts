@@ -16,6 +16,7 @@ import {
 } from "@wired/client";
 import { WiredBot, type BotMode } from "../src/bot.ts";
 import { createLogger } from "../src/log.ts";
+import { getRuntimeSettings } from "../src/policy.ts";
 import { BotState } from "../src/state.ts";
 import { FakeClock, FakeRendererPort, makeConfig } from "./helpers.ts";
 
@@ -374,6 +375,56 @@ describe("WiredBot orchestration", () => {
     expect(lines.some((line) => line.includes("dry-run would send admin reply"))).toBe(true);
     expect(port.calls).toHaveLength(0);
     expect(state.getAudit().map((entry) => entry.command)).toEqual(expect.arrayContaining(["say", "news"]));
+  });
+
+  test("admin plugin enable/disable persists a runtime override for restart", async () => {
+    const port = new FakeWiredPort();
+    port.addUser(admin);
+    port.pushEvent(event("private_message", { user: 10, message: "!bot plugins enable dice", time: "t1" }));
+    port.pushEvent(event("private_message", { user: 10, message: "!bot plugins disable echo", time: "t2" }));
+    const { bot, state, lines } = setup(
+      port,
+      "dry-run",
+      { BOT_PLUGINS: "echo", BOT_PLUGINS_DIR: path.join(tmpdir(), "nonexistent-wired-plugins") },
+      { client: {} as WiredClient },
+    );
+    const started = bot.start();
+    // The admin plugin actions use dynamic module discovery from disk.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (state.getAudit().filter((entry) => entry.command === "plugins").length >= 2) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    }
+    await stopBot(bot, started);
+    expect(getRuntimeSettings(state).plugins).toEqual(["dice"]);
+    expect(lines.filter((line) => line.includes("dry-run would send admin reply")).length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("admin plugin list and info return plugin metadata", async () => {
+    const port = new FakeWiredPort();
+    port.addUser(admin);
+    port.pushEvent(event("private_message", { user: 10, message: "!bot plugins info dice", time: "t1" }));
+    port.pushEvent(event("private_message", { user: 10, message: "!bot plugins", time: "t2" }));
+    const { bot } = setup(
+      port,
+      "run",
+      { BOT_PLUGINS: "echo,dice", BOT_PLUGINS_DIR: path.join(tmpdir(), "nonexistent-wired-plugins") },
+      { client: {} as WiredClient },
+    );
+    const started = bot.start();
+    // Dynamic module discovery runs on disk before admin replies are sent.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (port.calls.filter((call) => call.op === "sendPrivate").length >= 2) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    }
+    await stopBot(bot, started);
+    const replies = port.calls
+      .filter((call) => call.op === "sendPrivate")
+      .map((call) => (typeof call.text === "string" ? call.text : ""));
+    expect(replies[0]).toContain("dice 1.0.0 (built-in)");
+    expect(replies[0]).toContain("Commands: !calc, !roll");
+    expect(replies[1]).toContain("Configured plugins: echo, dice");
+    expect(replies[1]).toContain("Loaded plugins: dice, echo");
+    expect(replies[1]).toContain("dice 1.0.0 [loaded, enabled, builtin]");
   });
 
   test("news mentions with duplicate attacker nick or non-admin author are ignored", async () => {

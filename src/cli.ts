@@ -1,10 +1,13 @@
 #!/usr/bin/env bun
 import { WiredClient, WiredError } from "@wired/client";
+import { existsSync } from "node:fs";
+import { Database } from "bun:sqlite";
 import { WiredBot, type BotMode } from "./bot.ts";
 import { createBudgets, systemClock } from "./budget.ts";
 import type { BotConfig } from "./config.ts";
 import { loadBotConfig } from "./config.ts";
 import { createLogger, type Logger } from "./log.ts";
+import { discoverPlugins, loadPluginDefinition } from "./plugin-host.ts";
 import { WiredRenderer } from "./renderer.ts";
 import { BotState } from "./state.ts";
 import {
@@ -20,6 +23,7 @@ const APP_VERSION = "0.1.0";
 
 interface CliArgs {
   mode?: string;
+  extra: string[];
   callLlm: boolean;
   text?: string;
   cleanup: boolean;
@@ -27,7 +31,7 @@ interface CliArgs {
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { callLlm: false, cleanup: false, help: false };
+  const args: CliArgs = { extra: [], callLlm: false, cleanup: false, help: false };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") {
@@ -46,7 +50,7 @@ function parseArgs(argv: string[]): CliArgs {
     } else if (args.mode === undefined) {
       args.mode = arg;
     } else {
-      throw new WiredError("USAGE", `Unexpected argument: ${arg}`);
+      args.extra.push(arg);
     }
   }
   return args;
@@ -60,6 +64,7 @@ Modes:
   stream-demo    Send a bounded demo entry using the streaming renderer (needs WIRED_ALLOW_WRITE=1)
   run            Run the bot with LLM replies and admin controls (needs WIRED_ALLOW_WRITE=1)
   fingerprint    Print the server TLS certificate SHA-256 fingerprint and exit (no credentials sent)
+  plugins        Manage plugins without connecting: "plugins list" or "plugins validate <name>"
 
 Options:
   --call-llm     In dry-run mode only: call the LLM and print prompt/response to the terminal
@@ -108,6 +113,81 @@ async function runStreamDemo(config: BotConfig, text: string, cleanup: boolean, 
   }
 }
 
+ function readEffectivePluginNames(config: BotConfig): string[] {
+  if (config.stateDb === ":memory:" || !existsSync(config.stateDb)) return config.plugins.enabled;
+  const db = new Database(config.stateDb, { readonly: true });
+  try {
+    const row = db.query("SELECT value FROM settings WHERE key = ?").get("runtime") as { value: string } | null;
+    if (!row) return config.plugins.enabled;
+    const runtime: unknown = JSON.parse(row.value);
+    if (runtime && typeof runtime === "object" && !Array.isArray(runtime) && "plugins" in runtime) {
+      const plugins: unknown = runtime.plugins;
+      if (Array.isArray(plugins) && plugins.every((item) => typeof item === "string")) {
+        return plugins.map((item) => item.trim().toLowerCase()).filter((item) => item.length > 0);
+      }
+    }
+  } catch {
+    // A malformed or locked state DB falls back to the deployment plugin list.
+  } finally {
+    db.close();
+  }
+  return config.plugins.enabled;
+}
+
+async function runPluginsCli(args: string[]): Promise<void> {
+  const sub = (args[0] ?? "list").toLowerCase();
+  if (
+    !["list", "validate"].includes(sub) ||
+    (sub === "list" && args.length > 1) ||
+    (sub === "validate" && args.length > 2)
+  ) {
+    process.stderr.write("Usage: plugins list | plugins validate <name>\n");
+    process.exitCode = 2;
+    return;
+  }
+  let config: BotConfig;
+  try {
+    config = loadBotConfig(process.env, { loadDotEnv: true, requireLlm: false });
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  if (sub === "list") {
+    const entries = await discoverPlugins(config);
+    const configured = new Set(readEffectivePluginNames(config));
+    if (entries.length === 0) {
+      process.stdout.write("No plugins found.\n");
+      return;
+    }
+    for (const entry of entries) {
+      const status = entry.valid ? (configured.has(entry.name) ? "enabled" : "disabled") : "invalid";
+      const kind = entry.builtin === true ? "builtin" : "external";
+      const version = entry.version !== undefined ? ` ${entry.version}` : "";
+      const detail = entry.valid ? entry.description : entry.error;
+      process.stdout.write(
+        `${entry.name}\t${status}\t${kind}${version}${detail !== undefined ? `\t${detail}` : ""}\n`,
+      );
+    }
+    return;
+  }
+  const name = (args[1] ?? "").trim().toLowerCase();
+  if (!name) {
+    process.stderr.write("Usage: plugins validate <name>\n");
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const loaded = await loadPluginDefinition(name, config);
+    const version = loaded.metadata.version !== undefined ? ` ${loaded.metadata.version}` : "";
+    const description = loaded.metadata.description !== undefined ? ` - ${loaded.metadata.description}` : "";
+    process.stdout.write(`OK ${name} (${loaded.builtin ? "builtin" : "external"})${version}${description}\n`);
+  } catch (error) {
+    process.stderr.write(`INVALID ${name}: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   let parsed: CliArgs;
   try {
@@ -121,10 +201,18 @@ async function main(): Promise<void> {
     return;
   }
   const requestedMode = parsed.mode;
-  const validModes = new Set(["observe", "dry-run", "stream-demo", "run", "fingerprint"]);
+  const validModes = new Set(["observe", "dry-run", "stream-demo", "run", "fingerprint", "plugins"]);
   if (requestedMode !== undefined && !validModes.has(requestedMode)) {
     process.stderr.write(`Unknown mode: ${requestedMode}\n\n${USAGE}`);
     process.exit(2);
+  }
+  if (requestedMode !== "plugins" && parsed.extra.length > 0) {
+    process.stderr.write(`Unexpected argument: ${parsed.extra[0]}\n\n${USAGE}`);
+    process.exit(2);
+  }
+  if (requestedMode === "plugins") {
+    await runPluginsCli(parsed.extra);
+    return;
   }
   if (requestedMode === "fingerprint") {
     let probeServer: string | undefined;

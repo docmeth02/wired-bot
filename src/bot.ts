@@ -14,6 +14,7 @@ import {
   conversationForDm,
   effectiveCooldownMs,
   effectiveModelPreset,
+  effectivePlugins,
   effectiveReasoningEffort,
   effectiveWakePrefixes,
   extractMention,
@@ -22,6 +23,7 @@ import {
   NEWS_CONVERSATION,
   parseAdminCommand,
   resolveNewsAdminAuthor,
+  saveRuntimeSettings,
   type RuntimeSettings,
 } from "./policy.ts";
 import { WiredRenderer, type RenderResult, type RenderTarget } from "./renderer.ts";
@@ -198,6 +200,7 @@ export class WiredBot {
         client: options.client,
         budgets: this.budgets,
         logger: this.logger,
+        enabled: effectivePlugins(this.config, getRuntimeSettings(this.state)),
       });
     }
   }
@@ -1198,6 +1201,7 @@ export class WiredBot {
       status: (channel) => this.adminStatus(channel),
       say: (conversation, text) => this.adminSay(conversation, text),
       postNews: (text) => this.adminPostNews(text),
+      plugins: (args, actor) => this.adminPlugins(args, actor),
     };
   }
 
@@ -1221,6 +1225,102 @@ export class WiredBot {
       queueLength: this.queue.length,
       joinedChats: this.state.listPrivateChats().length,
     });
+  }
+
+  private async adminPlugins(args: string, actor?: string): Promise<string> {
+    if (!this.plugins) return "Plugins are not available in this mode.";
+    const runtime = getRuntimeSettings(this.state);
+    const configured = effectivePlugins(this.config, runtime);
+    const words = args.trim().split(/\s+/).filter((word) => word.length > 0);
+    const sub = (words[0] ?? "list").toLowerCase();
+    const name = (words[1] ?? "").trim().toLowerCase();
+    const savePluginList = (nextList: string[]): void => {
+      const next: RuntimeSettings = { ...runtime };
+      if (
+        nextList.length === this.config.plugins.enabled.length &&
+        nextList.every((item, index) => item === this.config.plugins.enabled[index])
+      ) {
+        delete next.plugins;
+      } else {
+        next.plugins = nextList;
+      }
+      saveRuntimeSettings(this.state, next, actor ?? "admin");
+    };
+
+    if (sub === "list") {
+      const catalog = await this.plugins.getCatalog(configured);
+      const loadedNames = catalog.filter((entry) => entry.loaded).map((entry) => entry.name);
+      const lines = [
+        `Configured plugins: ${configured.length > 0 ? configured.join(", ") : "(none)"}${runtime.plugins !== undefined ? " (runtime override)" : ""}`,
+        `Loaded plugins: ${loadedNames.length > 0 ? loadedNames.join(", ") : "(none)"}`,
+      ];
+      for (const entry of catalog) {
+        const flags = [
+          entry.loaded ? "loaded" : undefined,
+          entry.enabled ? "enabled" : undefined,
+          entry.builtin === true ? "builtin" : entry.builtin === false ? "external" : undefined,
+        ].filter((flag): flag is string => flag !== undefined);
+        const detail = entry.valid ? (entry.description ?? "no description") : `INVALID: ${entry.error ?? "unknown error"}`;
+        lines.push(
+          `- ${entry.name}${entry.version !== undefined ? ` ${entry.version}` : ""} [${flags.length > 0 ? flags.join(", ") : "available"}] ${detail}`,
+        );
+      }
+      return lines.join("\n");
+    }
+
+    if (sub === "info") {
+      if (!name) return "Usage: plugins info <name>";
+      const catalog = await this.plugins.getCatalog(configured);
+      const entry = catalog.find((item) => item.name === name);
+      if (!entry) return `Plugin "${name}" not found. Use "plugins" to list available plugins.`;
+      const lines = [
+        `${entry.name}${entry.version !== undefined ? ` ${entry.version}` : ""} (${entry.builtin === true ? "built-in" : entry.builtin === false ? "external" : "unknown source"})`,
+        entry.description ?? (entry.valid ? "No description." : `Invalid: ${entry.error ?? "unknown error"}`),
+        `Enabled: ${entry.enabled ? "yes" : "no"}; Loaded: ${entry.loaded ? "yes" : "no"}`,
+      ];
+      if (entry.source !== undefined) lines.push(`Source: ${entry.source}`);
+      if (entry.commands.length > 0) {
+        lines.push(
+          `Commands: ${entry.commands
+            .map((command) => `${this.config.plugins.commandPrefix}${command.name}${command.adminOnly ? " (admin)" : ""}`)
+            .join(", ")}`,
+        );
+      }
+      if (entry.handlers) {
+        lines.push(
+          `Handlers: message=${entry.handlers.message}, entryRemoved=${entry.handlers.entryRemoved}, connection=${entry.handlers.connection}, raw=${entry.handlers.raw}`,
+        );
+      }
+      return lines.join("\n");
+    }
+
+    if (sub === "enable" || sub === "disable") {
+      if (!name) return `Usage: plugins ${sub} <name>`;
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) return "Invalid plugin name.";
+      const catalog = await this.plugins.getCatalog(configured);
+      const entry = catalog.find((item) => item.name === name);
+      if (!entry) return `Plugin "${name}" not found. Use "plugins" to list available plugins.`;
+      if (sub === "enable") {
+        if (!entry.valid) return `Plugin "${name}" is invalid: ${entry.error ?? "unknown error"}`;
+        if (configured.includes(name)) {
+          return `Plugin "${name}" is already enabled${entry.loaded ? " and loaded" : "; restart the bot to load it"}.`;
+        }
+        savePluginList([...configured, name]);
+        return `Plugin "${name}" enabled for next restart. Restart the bot to apply.`;
+      }
+      if (!configured.includes(name)) return `Plugin "${name}" is not enabled.`;
+      savePluginList(configured.filter((item) => item !== name));
+      return `Plugin "${name}" disabled for next restart.${entry.loaded ? " Restart the bot to apply." : ""}`;
+    }
+
+    if (sub === "reset" || sub === "clear") {
+      const next: RuntimeSettings = { ...runtime };
+      delete next.plugins;
+      saveRuntimeSettings(this.state, next, actor ?? "admin");
+      return "Plugin list reset to BOT_PLUGINS for next restart.";
+    }
+
+    return "Usage: plugins [list] | plugins info <name> | plugins enable <name> | plugins disable <name> | plugins reset";
   }
 
   private async adminSay(conversation: string, text: string): Promise<string> {

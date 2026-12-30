@@ -12,6 +12,8 @@ export interface RuntimeSettings {
   modelPreset?: string;
   reasoningEffort?: string;
   wakePrefixes?: string[];
+  /** Effective plugin list override; unset means use BOT_PLUGINS from config. */
+  plugins?: string[];
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -40,6 +42,9 @@ export function getRuntimeSettings(state: BotState): RuntimeSettings {
     result.reasoningEffort = raw.reasoningEffort;
   }
   if ("wakePrefixes" in raw && isStringArray(raw.wakePrefixes)) result.wakePrefixes = raw.wakePrefixes;
+  if ("plugins" in raw && isStringArray(raw.plugins)) {
+    result.plugins = [...new Set(raw.plugins.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0))];
+  }
   return result;
 }
 
@@ -52,6 +57,7 @@ export function saveRuntimeSettings(state: BotState, settings: RuntimeSettings, 
   if (settings.modelPreset !== undefined) cleaned.modelPreset = settings.modelPreset;
   if (settings.reasoningEffort !== undefined) cleaned.reasoningEffort = settings.reasoningEffort;
   if (settings.wakePrefixes !== undefined) cleaned.wakePrefixes = settings.wakePrefixes;
+  if (settings.plugins !== undefined) cleaned.plugins = [...new Set(settings.plugins.map((name) => name.trim().toLowerCase()).filter((name) => name.length > 0))];
   state.setSetting("runtime", cleaned, updatedBy);
 }
 
@@ -65,6 +71,10 @@ export function effectiveCooldownMs(config: BotConfig, runtime: RuntimeSettings)
 
 export function effectiveWakePrefixes(config: BotConfig, runtime: RuntimeSettings): string[] {
   return runtime.wakePrefixes ?? config.wake.prefixes;
+}
+
+export function effectivePlugins(config: BotConfig, runtime: RuntimeSettings): string[] {
+  return runtime.plugins ?? config.plugins.enabled;
 }
 
 export function effectiveModelPreset(config: BotConfig, runtime: RuntimeSettings): string {

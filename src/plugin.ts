@@ -86,6 +86,22 @@ export interface PluginCommandOptions {
   description?: string;
 }
 
+export interface PluginCommandInfo {
+  name: string;
+  plugin: string;
+  description?: string;
+  adminOnly: boolean;
+}
+
+export interface PluginSummary {
+  name: string;
+  version?: string;
+  description?: string;
+  source: string;
+  builtin: boolean;
+  commands: PluginCommandInfo[];
+}
+
 export type PluginMessageHandler = (
   event: PluginMessageEvent,
 ) => boolean | void | Promise<boolean | void>;
@@ -125,12 +141,17 @@ export interface PluginContext {
   readonly mode: PluginMode;
   /** Persistent plugin data directory: `<BOT_DATA_DIR>/plugins/<name>`. */
   readonly dataDir: string;
+  readonly commandPrefix: string;
   readonly actions: PluginActions;
   isAdmin(sender: Pick<PluginSender, "admin" | "login">): boolean;
+  listCommands(): PluginCommandInfo[];
+  listPlugins(): PluginSummary[];
   on(kind: "message", handler: PluginMessageHandler): void;
   on(kind: "entryRemoved", handler: PluginEntryRemovedHandler): void;
   on(kind: "connection", handler: PluginConnectionHandler): void;
   on(kind: "raw", handler: PluginRawHandler): void;
+  /** Register per-instance cleanup, run during shutdown before the plugin host finishes disposing. */
+  onDispose(handler: () => void | Promise<void>): void;
   command(
     name: string,
     handler: PluginCommandHandler,

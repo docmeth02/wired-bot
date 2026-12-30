@@ -4,10 +4,15 @@ wired-bot loads plugins at startup. Plugins are trusted local code: they run in
 the bot process, can access the filesystem and environment, and can use the full
 `@wired/client` API. They are not sandboxed.
 
-The built-in `echo` plugin is enabled by default and provides:
+The default `BOT_PLUGINS` is `echo`. The image also bundles five more demonstration plugins (`help`, `dice`, `karma`, `reminder`, and `memegen`); enable them with `BOT_PLUGINS=echo,help,dice,karma,reminder,memegen`.
 
 ```text
 !echo hello world
+!help
+!roll 2d6+3
+name++
+!remind 2h check the build
+!meme drake top;bottom
 ```
 
 ## Quick start
@@ -51,6 +56,22 @@ plugin aborts startup instead of being silently skipped.
 - The exported plugin name must match the requested name in `BOT_PLUGINS`.
 - Plugin names and command names must match `[a-z0-9][a-z0-9_-]{0,31}`.
 - A module may default-export the plugin or export it as `plugin`.
+- An optional sidecar manifest `BOT_PLUGINS_DIR/<name>.json` can override
+  `version` and `description` (and may include a matching `name`). This is useful
+  when keeping an external plugin module unchanged.
+
+## Built-in plugins
+
+| Plugin | Commands / triggers | Notes |
+| --- | --- | --- |
+| `echo` | `!echo <text>` | Replies with the text after the command. |
+| `help` | `!help`, `!help <command-or-plugin>` | Lists loaded plugin commands or details for one command/plugin. |
+| `dice` | `!roll <dice expression>`, `!calc <expression>` | Safe recursive-descent parser; `!roll 2d6+3`, `!calc 2*(3+4)`. No `eval`; dice counts 1-100, sides 1-1000. |
+| `karma` | `alice++`, `@alice--`, `!karma [name]`, `!karma top`, `!karma reset <name>` (admin) | Passive `ctx.on("message")` handler; stores `karma.json` in `ctx.dataDir`. Ignores edits and news, rejects self-votes. |
+| `reminder` | `!remind <duration> <text>`, `!reminders`, `!remind list`, `!remind cancel <id>` | Durations such as `30m`, `2h`, `1d` (max 30 days); persists `reminders.json`, delivers to the original chat/DM/board, retries failed delivery, and clears timers via `ctx.onDispose`. |
+| `memegen` | `!meme <template> <top>;<bottom>`, `!meme help` | Fetches an image from `api.memegen.link` with timeout/size/type checks and posts it through `ctx.actions.reply(..., { pictures })`. Skips network work in `dry-run`. |
+
+Enable or disable built-ins per deployment with `BOT_PLUGINS`, or at runtime with the admin commands described below. A matched plugin command is consumed and does not reach the LLM.
 
 ## Plugin module contract
 
@@ -67,7 +88,8 @@ interface BotPlugin {
 `setup` runs once at startup before the bot connects. It registers commands and
 event handlers. If `setup` throws, times out, or validates incorrectly, startup
 fails. `dispose` is optional and runs in reverse plugin order during shutdown;
-it is bounded by `BOT_PLUGIN_TIMEOUT_MS`. A failing or timed-out `dispose` is
+it is bounded by `BOT_PLUGIN_TIMEOUT_MS`. Per-instance cleanup registered with
+`ctx.onDispose(fn)` runs as part of disposal. A failing or timed-out `dispose` is
 logged and does not stop other plugins from disposing.
 
 ## Plugin context
@@ -82,9 +104,13 @@ logged and does not stop other plugins from disposing.
 | `ctx.mode` | `run` or `dry-run`. Plugins are not loaded in `observe` mode. |
 | `ctx.dataDir` | Persistent plugin directory: `<BOT_DATA_DIR>/plugins/<name>`. Created before `setup`. |
 | `ctx.name` | Plugin name. |
+| `ctx.commandPrefix` | Configured plugin command prefix (`BOT_COMMAND_PREFIX`, default `!`). |
+| `ctx.listCommands()` | Returns metadata for all registered plugin commands: `{ name, plugin, description?, adminOnly }`. |
+| `ctx.listPlugins()` | Returns loaded plugin metadata and commands: `{ name, version?, description?, source, builtin, commands }`. |
 | `ctx.isAdmin(sender)` | True only when `sender.admin === true` and `sender.login` is in `BOT_ADMIN_ALLOWLIST`. The `admin` flag comes from the Wired user's server account flag. |
 | `ctx.on(kind, handler)` | Registers a normalized event or raw event handler. |
-| `ctx.command(name, handler, options?)` | Registers a command such as `!name`. |
+| `ctx.onDispose(handler)` | Registers per-instance cleanup run during host shutdown (in addition to the plugin module's `dispose`). |
+| `ctx.command(name, handler, options?)` | Registers a command such as `!name` with optional `adminOnly` and `description`. |
 
 `ctx.client` is an explicit escape hatch: direct client calls bypass plugin
 action gates and budgets. Plugins are trusted, so this is intentional; use
@@ -255,15 +281,70 @@ timeout). It bounds `setup`, every event/command handler, and `dispose`.
 - A timed-out or failing `dispose` is logged; bot shutdown awaits disposal before
   closing SQLite state.
 
+## Management
+
+### Startup configuration
+
+`BOT_PLUGINS` is the deployment default list. `BOT_PLUGINS_DIR` points at external
+plugin files; built-ins live in `src/plugins/`. A missing or invalid enabled
+plugin aborts startup instead of being silently skipped. External plugins take
+precedence over built-ins of the same name.
+
+### Admin commands
+
+Allowlisted Wired admins can inspect and change the plugin list in a DM:
+
+```text
+!bot plugins                 # alias for plugins list
+!bot plugins list            # configured/loaded/available plugins with status
+!bot plugins info <name>     # metadata, source path, commands, handler counts
+!bot plugins enable <name>   # persist runtime override for next restart
+!bot plugins disable <name>  # persist runtime override for next restart
+!bot plugins reset           # clear override, return to BOT_PLUGINS
+```
+
+- `enable` rejects unknown or invalid plugins; `disable` accepts any currently
+  configured name so a broken/removed plugin can be removed from the list.
+- Changes are stored in the SQLite `runtime` setting under `plugins` and apply
+  after a restart. The running process keeps its current plugin set and tells you
+  when a restart is required.
+- `!bot reset` clears all runtime settings, including the plugin override.
+- Public chat only allows `!bot status`; plugin management mutations are DM-only
+  and audited.
+
+### CLI
+
+List installed plugins with their metadata and effective configured state:
+
+```sh
+bun run plugins list
+bun run plugins validate dice
+```
+
+`plugins list` scans built-ins and `BOT_PLUGINS_DIR`, shows module/manifest
+metadata (`enabled`/`disabled`/`invalid`, `builtin`/`external`, version,
+description), and reads a runtime plugin override from the state database when
+one exists. `plugins validate <name>` imports the module, validates its export
+and optional sidecar manifest, and exits non-zero on failure; it does not
+connect to Wired or run `setup`. Commands and handler counts for loaded plugins
+are shown by `!bot plugins info <name>` (or `!help`).
+
+### Explicit installation only
+
+There is no remote plugin download/execution endpoint. To add an external
+plugin, place `<name>.ts` (or `.js`) and optional `<name>.json` manifest in
+`BOT_PLUGINS_DIR` or enable a built-in; plugins are trusted local code and are
+not sandboxed.
+
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BOT_PLUGINS` | `echo` | Comma-separated plugin names to load. Empty disables plugins. |
-| `BOT_PLUGINS_DIR` | `./plugins` | Directory for external `.ts`/`.js` plugins. |
+| `BOT_PLUGINS` | `echo` | Comma-separated plugin names to load. Empty disables plugins. Built-ins: `echo`, `help`, `dice`, `karma`, `reminder`, `memegen`. |
+| `BOT_PLUGINS_DIR` | `./plugins` | Directory for external `.ts`/`.js` plugins and optional sidecar `.json` manifests. |
 | `BOT_DATA_DIR` | `./data` | Base for persistent data; plugins use `<dataDir>/plugins/<name>`. |
 | `BOT_COMMAND_PREFIX` | `!` | Prefix for plugin commands; must be non-empty without whitespace/control characters. |
-| `BOT_PLUGIN_TIMEOUT_MS` | `10000` | Timeout for setup, handlers, and dispose; `0` disables. |
+| `BOT_PLUGIN_TIMEOUT_MS` | `10000` | Timeout for setup, handlers, dispose, and plugin actions; `0` disables. |
 | `BOT_ADMIN_ALLOWLIST` | — | Comma-separated logins allowed to satisfy `adminOnly` / `ctx.isAdmin`, together with the Wired server `admin` flag. |
 
 ## Local-only plugins and Docker
@@ -278,9 +359,11 @@ The repository intentionally excludes personal/local plugins and their data:
 For Docker Compose, `compose.yaml` mounts `./plugins` read-only at
 `/app/plugins` and uses a persistent `/data` volume (`BOT_DATA_DIR=/data`).
 Plugin data therefore persists in `/data/plugins/<name>` across container
-restarts. Enable a local plugin with `BOT_PLUGINS=echo,imagebot`. If you use a
-bind mount for `/data`, make sure the container user can write it; otherwise
-use the named volume.
+restarts. Enable a local plugin with `BOT_PLUGINS=echo,imagebot`, or run
+`!bot plugins enable imagebot` in an admin DM and restart the container. Plugin
+enable/disable overrides persist in `/data/state.db`. If you use a bind mount
+for `/data`, make sure the container user can write it; otherwise use the named
+volume.
 
 A local plugin can keep files under `ctx.dataDir`, for example an image library
 with `images.json` and `images/`. This is the recommended pattern for personal
@@ -291,8 +374,8 @@ data under `<BOT_DATA_DIR>/plugins/<name>`, and never commit either directory.
 
 Unit-test plugins with a fake `WiredClient` or an in-memory `PluginHost`; the
 repository's `test/plugins.test.ts` covers command dispatch, consumption,
-admin checks, picture attributes, dry-run behavior, failure isolation, and
-timeouts. Run:
+admin checks, picture attributes, dry-run behavior, failure isolation, timeouts,
+plugin discovery/manifests, built-in demos, and runtime plugin overrides. Run:
 
 ```sh
 bun run typecheck

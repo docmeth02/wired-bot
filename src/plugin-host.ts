@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { WiredError, type HubEvent, type WiredClient } from "@wired/client";
@@ -9,6 +9,7 @@ import type {
   BotPlugin,
   PluginActions,
   PluginCommandHandler,
+  PluginCommandInfo,
   PluginCommandInvocation,
   PluginCommandOptions,
   PluginConnectionEvent,
@@ -20,6 +21,7 @@ import type {
   PluginMessageHandler,
   PluginMode,
   PluginRawHandler,
+  PluginSummary,
 } from "./plugin.ts";
 import { createPluginActions, runWithPluginSignal } from "./plugin-actions.ts";
 
@@ -29,16 +31,63 @@ export interface PluginHostOptions {
   client: WiredClient;
   budgets: BotBudgets;
   logger: Logger;
+  /** Effective plugin list after runtime overrides; defaults to config.plugins.enabled. */
+  enabled?: string[];
+}
+
+export interface PluginCandidate {
+  name: string;
+  source: string;
+  builtin: boolean;
+}
+
+export interface DiscoveredPlugin {
+  name: string;
+  source?: string;
+  builtin?: boolean;
+  valid: boolean;
+  error?: string;
+  version?: string;
+  description?: string;
+}
+
+export interface PluginCatalogEntry extends DiscoveredPlugin {
+  enabled: boolean;
+  loaded: boolean;
+  commands: PluginCommandInfo[];
+  handlers?: {
+    message: number;
+    entryRemoved: number;
+    connection: number;
+    raw: number;
+  };
+}
+
+interface PluginMetadata {
+  version?: string;
+  description?: string;
+}
+
+export interface LoadedPluginDefinition {
+  plugin: BotPlugin;
+  metadata: PluginMetadata;
+  source: string;
+  builtin: boolean;
 }
 
 interface LoadedPlugin {
   plugin: BotPlugin;
   name: string;
-  actions?: PluginActions;
+  version?: string;
+  description?: string;
+  source: string;
+  builtin: boolean;
+  actions: PluginActions;
   messageHandlers: PluginMessageHandler[];
   entryRemovedHandlers: PluginEntryRemovedHandler[];
   connectionHandlers: PluginConnectionHandler[];
   rawHandlers: PluginRawHandler[];
+  disposeHandlers: Array<() => void | Promise<void>>;
 }
 
 interface RegisteredCommand {
@@ -46,10 +95,15 @@ interface RegisteredCommand {
   plugin: LoadedPlugin;
   handler: PluginCommandHandler;
   adminOnly: boolean;
+  description?: string;
 }
 
 const PLUGIN_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const COMMAND_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 function scopedLogger(logger: Logger, pluginName: string): Logger {
   const prefix = `[plugin:${pluginName}]`;
@@ -90,10 +144,161 @@ function validatePlugin(value: unknown, expectedName: string, source: string): B
   if (typeof plugin.setup !== "function") {
     throw new WiredError("CONFIG_ERROR", `Plugin ${expectedName} (${source}) must have a setup(context) function`);
   }
+  if (plugin.version !== undefined && typeof plugin.version !== "string") {
+    throw new WiredError("CONFIG_ERROR", `Plugin ${expectedName} (${source}) version must be a string`);
+  }
+  if (plugin.description !== undefined && typeof plugin.description !== "string") {
+    throw new WiredError("CONFIG_ERROR", `Plugin ${expectedName} (${source}) description must be a string`);
+  }
   if (plugin.dispose !== undefined && typeof plugin.dispose !== "function") {
     throw new WiredError("CONFIG_ERROR", `Plugin ${expectedName} dispose must be a function`);
   }
   return plugin as BotPlugin;
+}
+
+function scanPluginDirectory(dir: string): Map<string, string> {
+  const found = new Map<string, string>();
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return found;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    if (!/\.(?:ts|js)$/i.test(entry.name) || /\.d\.ts$/i.test(entry.name)) continue;
+    const name = entry.name.replace(/\.(?:ts|js)$/i, "");
+    if (!PLUGIN_NAME.test(name)) continue;
+    if (!found.has(name) || entry.name.endsWith(".ts")) {
+      found.set(name, path.join(dir, entry.name));
+    }
+  }
+  return found;
+}
+
+export async function discoverPluginCandidates(config: BotConfig): Promise<PluginCandidate[]> {
+  const candidates = new Map<string, PluginCandidate>();
+  const builtinDir = path.resolve(import.meta.dir, "plugins");
+  for (const [name, source] of scanPluginDirectory(builtinDir)) {
+    candidates.set(name, { name, source, builtin: true });
+  }
+  for (const [name, source] of scanPluginDirectory(config.plugins.dir)) {
+    candidates.set(name, { name, source, builtin: false });
+  }
+  return [...candidates.values()].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function resolvePluginCandidate(name: string, config: BotConfig): PluginCandidate | undefined {
+  const externalBase = path.join(config.plugins.dir, name);
+  for (const extension of [".ts", ".js"]) {
+    const source = `${externalBase}${extension}`;
+    if (existsSync(source)) return { name, source, builtin: false };
+  }
+  const builtin = path.join(path.resolve(import.meta.dir, "plugins"), `${name}.ts`);
+  if (existsSync(builtin)) return { name, source: builtin, builtin: true };
+  return undefined;
+}
+
+function readPluginManifest(source: string, expectedName: string): PluginMetadata {
+  const manifestPath = source.replace(/\.(?:ts|js)$/i, ".json");
+  if (manifestPath === source || !existsSync(manifestPath)) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch (error) {
+    throw new WiredError("CONFIG_ERROR", `Plugin manifest ${manifestPath} is not valid JSON: ${errorMessage(error)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new WiredError("CONFIG_ERROR", `Plugin manifest ${manifestPath} must be a JSON object`);
+  }
+  const manifest = parsed as Record<string, unknown>;
+  if (manifest.name !== undefined) {
+    if (typeof manifest.name !== "string" || manifest.name !== expectedName) {
+      throw new WiredError(
+        "CONFIG_ERROR",
+        `Plugin manifest ${manifestPath} name must match "${expectedName}"`,
+      );
+    }
+  }
+  for (const field of ["version", "description"] as const) {
+    if (manifest[field] !== undefined && typeof manifest[field] !== "string") {
+      throw new WiredError("CONFIG_ERROR", `Plugin manifest ${manifestPath} ${field} must be a string`);
+    }
+  }
+  return {
+    ...(typeof manifest.version === "string" ? { version: manifest.version } : {}),
+    ...(typeof manifest.description === "string" ? { description: manifest.description } : {}),
+  };
+}
+
+async function loadDefinitionFromCandidate(candidate: PluginCandidate): Promise<LoadedPluginDefinition> {
+  let module: Record<string, unknown>;
+  try {
+    // Dynamic import is required here: plugin modules are selected at runtime from BOT_PLUGINS.
+    module = (await import(pathToFileURL(candidate.source).href)) as Record<string, unknown>;
+  } catch (error) {
+    throw new WiredError(
+      "CONFIG_ERROR",
+      `Failed to import plugin ${candidate.name} from ${candidate.source}: ${errorMessage(error)}`,
+      { cause: error },
+    );
+  }
+  const plugin = validatePlugin(module.default ?? module.plugin, candidate.name, candidate.source);
+  const manifest = readPluginManifest(candidate.source, candidate.name);
+  return {
+    plugin,
+    metadata: {
+      ...(plugin.version !== undefined ? { version: plugin.version } : {}),
+      ...(plugin.description !== undefined ? { description: plugin.description } : {}),
+      ...manifest,
+    },
+    source: candidate.source,
+    builtin: candidate.builtin,
+  };
+}
+
+export async function discoverPlugins(config: BotConfig): Promise<DiscoveredPlugin[]> {
+  const results: DiscoveredPlugin[] = [];
+  for (const candidate of await discoverPluginCandidates(config)) {
+    try {
+      const loaded = await loadDefinitionFromCandidate(candidate);
+      results.push({
+        name: candidate.name,
+        source: candidate.source,
+        builtin: candidate.builtin,
+        valid: true,
+        ...(loaded.metadata.version !== undefined ? { version: loaded.metadata.version } : {}),
+        ...(loaded.metadata.description !== undefined ? { description: loaded.metadata.description } : {}),
+      });
+    } catch (error) {
+      results.push({
+        name: candidate.name,
+        source: candidate.source,
+        builtin: candidate.builtin,
+        valid: false,
+        error: errorMessage(error),
+      });
+    }
+  }
+  return results;
+}
+
+export async function loadPluginDefinition(name: string, config: BotConfig): Promise<LoadedPluginDefinition> {
+  const normalized = name.trim().toLowerCase();
+  if (!PLUGIN_NAME.test(normalized)) {
+    throw new WiredError("CONFIG_ERROR", `Invalid plugin name: ${name}`);
+  }
+  const candidate = resolvePluginCandidate(normalized, config);
+  if (!candidate) {
+    const externalBase = path.join(config.plugins.dir, normalized);
+    const builtin = path.join(path.resolve(import.meta.dir, "plugins"), `${normalized}.ts`);
+    throw new WiredError(
+      "CONFIG_ERROR",
+      `Plugin "${normalized}" not found (looked for ${externalBase}.ts|js and built-in ${builtin})`,
+    );
+  }
+  return loadDefinitionFromCandidate(candidate);
 }
 
 export class PluginHost {
@@ -102,6 +307,7 @@ export class PluginHost {
   private readonly client: WiredClient;
   private readonly budgets: BotBudgets;
   private readonly logger: Logger;
+  private readonly enabledNames: string[];
   private readonly plugins: LoadedPlugin[] = [];
   private readonly commands = new Map<string, RegisteredCommand>();
   private loaded = false;
@@ -113,26 +319,16 @@ export class PluginHost {
     this.client = options.client;
     this.budgets = options.budgets;
     this.logger = options.logger;
+    this.enabledNames = options.enabled ?? options.config.plugins.enabled;
   }
 
   async load(): Promise<void> {
     if (this.loaded) return;
     this.loaded = true;
     try {
-      for (const name of this.config.plugins.enabled) {
-        const source = await this.resolvePluginPath(name);
-        let module: Record<string, unknown>;
-        try {
-          // Dynamic import is required here: plugin modules are selected at runtime from BOT_PLUGINS.
-          module = (await import(pathToFileURL(source).href)) as Record<string, unknown>;
-        } catch (error) {
-          throw new WiredError(
-            "CONFIG_ERROR",
-            `Failed to import plugin ${name} from ${source}: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          );
-        }
-        const plugin = validatePlugin(module.default ?? module.plugin, name, source);
+      for (const name of this.enabledNames) {
+        const definition = await loadPluginDefinition(name, this.config);
+        const plugin = definition.plugin;
         if (this.plugins.some((loaded) => loaded.name === plugin.name)) {
           throw new WiredError("CONFIG_ERROR", `Duplicate plugin name: ${plugin.name}`);
         }
@@ -141,10 +337,23 @@ export class PluginHost {
         const loaded: LoadedPlugin = {
           plugin,
           name: plugin.name,
+          ...(definition.metadata.version !== undefined ? { version: definition.metadata.version } : {}),
+          ...(definition.metadata.description !== undefined ? { description: definition.metadata.description } : {}),
+          source: definition.source,
+          builtin: definition.builtin,
+          actions: createPluginActions({
+            name: plugin.name,
+            mode: this.mode,
+            config: this.config,
+            client: this.client,
+            budgets: this.budgets,
+            logger: this.logger,
+          }),
           messageHandlers: [],
           entryRemovedHandlers: [],
           connectionHandlers: [],
           rawHandlers: [],
+          disposeHandlers: [],
         };
         const context = this.createContext(loaded, dataDir);
         try {
@@ -152,14 +361,14 @@ export class PluginHost {
         } catch (error) {
           throw new WiredError(
             "CONFIG_ERROR",
-            `Plugin ${name} setup failed: ${error instanceof Error ? error.message : String(error)}`,
+            `Plugin ${name} setup failed: ${errorMessage(error)}`,
             { cause: error },
           );
         }
         this.plugins.push(loaded);
         this.logger.info("plugin loaded", {
           plugin: plugin.name,
-          ...(plugin.version !== undefined ? { version: plugin.version } : {}),
+          ...(loaded.version !== undefined ? { version: loaded.version } : {}),
         });
       }
     } catch (error) {
@@ -168,43 +377,19 @@ export class PluginHost {
     }
   }
 
-  private async resolvePluginPath(name: string): Promise<string> {
-    const builtinDir = path.resolve(import.meta.dir, "plugins");
-    const builtin = path.join(builtinDir, `${name}.ts`);
-    const externalBase = path.join(this.config.plugins.dir, name);
-    // Local/external plugins win over built-ins, so a deployment can override echo or any bundled plugin.
-    const candidates = [`${externalBase}.ts`, `${externalBase}.js`, builtin];
-    for (const candidate of candidates) {
-      if (await Bun.file(candidate).exists()) return candidate;
-    }
-    throw new WiredError(
-      "CONFIG_ERROR",
-      `Plugin "${name}" not found (looked for ${externalBase}.ts|js and built-in ${builtin})`,
-    );
-  }
-
   private createContext(loaded: LoadedPlugin, dataDir: string): PluginContext {
     const pluginLogger = scopedLogger(this.logger, loaded.name);
-    const actions = createPluginActions({
-      name: loaded.name,
-      mode: this.mode,
-      config: this.config,
-      client: this.client,
-      budgets: this.budgets,
-      logger: this.logger,
-    });
-    loaded.actions = actions;
     const context: PluginContext = {
       name: loaded.name,
       logger: pluginLogger,
       client: this.client,
       mode: this.mode,
       dataDir,
-      actions,
-      isAdmin: (sender) => {
-        if (sender.admin !== true || !sender.login) return false;
-        return this.config.admin.allowlist.has(sender.login.toLowerCase());
-      },
+      commandPrefix: this.config.plugins.commandPrefix,
+      actions: loaded.actions,
+      isAdmin: (sender) => this.isAdminSender(sender),
+      listCommands: () => this.listCommands(),
+      listPlugins: () => this.listPlugins(),
       on: ((kind: string, handler: unknown) => {
         if (this.disposed) throw new WiredError("PLUGIN_DISPOSED", `Plugin ${loaded.name} registered a handler after dispose`);
         if (typeof handler !== "function") {
@@ -222,6 +407,13 @@ export class PluginHost {
           throw new WiredError("CONFIG_ERROR", `Plugin ${loaded.name} registered unknown event kind: ${kind}`);
         }
       }) as PluginContext["on"],
+      onDispose: (handler) => {
+        if (this.disposed) throw new WiredError("PLUGIN_DISPOSED", `Plugin ${loaded.name} registered cleanup after dispose`);
+        if (typeof handler !== "function") {
+          throw new WiredError("CONFIG_ERROR", `Plugin ${loaded.name} passed a non-function dispose handler`);
+        }
+        loaded.disposeHandlers.push(handler);
+      },
       command: (commandName, handler, commandOptions?: PluginCommandOptions) => {
         if (this.disposed) throw new WiredError("PLUGIN_DISPOSED", `Plugin ${loaded.name} registered a command after dispose`);
         const normalized = commandName.trim().toLowerCase();
@@ -239,10 +431,79 @@ export class PluginHost {
           plugin: loaded,
           handler,
           adminOnly: commandOptions?.adminOnly === true,
+          ...(commandOptions?.description !== undefined ? { description: commandOptions.description } : {}),
         });
       },
     };
     return context;
+  }
+
+  private isAdminSender(sender: { admin?: boolean; login?: string }): boolean {
+    return sender.admin === true && sender.login !== undefined && this.config.admin.allowlist.has(sender.login.toLowerCase());
+  }
+
+  listCommands(): PluginCommandInfo[] {
+    return [...this.commands.values()]
+      .map((command) => ({
+        name: command.name,
+        plugin: command.plugin.name,
+        adminOnly: command.adminOnly,
+        ...(command.description !== undefined ? { description: command.description } : {}),
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }
+
+  listPlugins(): PluginSummary[] {
+    return [...this.plugins]
+      .map((loaded) => this.summary(loaded))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }
+
+  private summary(loaded: LoadedPlugin): PluginSummary {
+    return {
+      name: loaded.name,
+      ...(loaded.version !== undefined ? { version: loaded.version } : {}),
+      ...(loaded.description !== undefined ? { description: loaded.description } : {}),
+      source: loaded.source,
+      builtin: loaded.builtin,
+      commands: this.listCommands().filter((command) => command.plugin === loaded.name),
+    };
+  }
+
+  async getCatalog(configured: string[] = this.enabledNames): Promise<PluginCatalogEntry[]> {
+    const discovered = await discoverPlugins(this.config);
+    const byName = new Map(discovered.map((entry) => [entry.name, entry]));
+    for (const name of configured) {
+      if (!byName.has(name)) {
+        byName.set(name, {
+          name,
+          valid: false,
+          error: "plugin not found in built-in or external plugin directories",
+        });
+      }
+    }
+    const enabledSet = new Set(configured);
+    return [...byName.values()]
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .map((entry) => {
+        const loaded = this.plugins.find((plugin) => plugin.name === entry.name);
+        return {
+          ...entry,
+          enabled: enabledSet.has(entry.name),
+          loaded: loaded !== undefined,
+          commands: loaded ? this.listCommands().filter((command) => command.plugin === entry.name) : [],
+          ...(loaded
+            ? {
+                handlers: {
+                  message: loaded.messageHandlers.length,
+                  entryRemoved: loaded.entryRemovedHandlers.length,
+                  connection: loaded.connectionHandlers.length,
+                  raw: loaded.rawHandlers.length,
+                },
+              }
+            : {}),
+        };
+      });
   }
 
   async dispatchMessage(event: PluginMessageEvent): Promise<boolean> {
@@ -251,7 +512,7 @@ export class PluginHost {
     if (invocation) {
       const command = this.commands.get(invocation.name);
       if (command) {
-        if (command.adminOnly && !event.sender.admin) {
+        if (command.adminOnly && !this.isAdminSender(event.sender)) {
           this.logger.debug("plugin command denied to non-admin", {
             plugin: command.plugin.name,
             command: invocation.name,
@@ -311,15 +572,27 @@ export class PluginHost {
     if (this.disposed) return;
     this.disposed = true;
     for (const loaded of [...this.plugins].reverse()) {
-      if (!loaded.plugin.dispose) continue;
-      try {
-        await this.runWithTimeout(loaded.name, "dispose", () => loaded.plugin.dispose!());
-      } catch (error) {
-        this.logger.warn("plugin dispose failed", {
-          plugin: loaded.name,
-          code: error instanceof WiredError ? error.code : undefined,
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (loaded.plugin.dispose) {
+        try {
+          await this.runWithTimeout(loaded.name, "dispose", () => loaded.plugin.dispose!());
+        } catch (error) {
+          this.logger.warn("plugin dispose failed", {
+            plugin: loaded.name,
+            code: error instanceof WiredError ? error.code : undefined,
+            error: errorMessage(error),
+          });
+        }
+      }
+      for (const handler of [...loaded.disposeHandlers].reverse()) {
+        try {
+          await this.runWithTimeout(loaded.name, "dispose", () => handler());
+        } catch (error) {
+          this.logger.warn("plugin dispose failed", {
+            plugin: loaded.name,
+            code: error instanceof WiredError ? error.code : undefined,
+            error: errorMessage(error),
+          });
+        }
       }
     }
     this.plugins.length = 0;
@@ -331,13 +604,13 @@ export class PluginHost {
     event: PluginMessageEvent,
     message: string,
   ): Promise<void> {
-    if (event.source === "news" || !plugin.actions) return;
+    if (event.source === "news") return;
     try {
-      await this.runWithTimeout(plugin.name, "command-notice", () => plugin.actions!.reply(event, message));
+      await this.runWithTimeout(plugin.name, "command-notice", () => plugin.actions.reply(event, message));
     } catch (error) {
       this.logger.debug("plugin command notice failed", {
         plugin: plugin.name,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage(error),
       });
     }
   }
@@ -364,7 +637,7 @@ export class PluginHost {
         plugin: pluginName,
         handler: kind,
         code: error instanceof WiredError ? error.code : undefined,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage(error),
       });
       return { ok: false, error };
     }

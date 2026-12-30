@@ -9,9 +9,9 @@ A chat bot for [Wired](https://github.com/docmeth02/wired-mcp) servers, written 
 - Streams replies using Wired `EDIT` commands with a shared per-account cadence, coalesced updates, and `541` retry handling.
 - Supports OpenAI-compatible streaming chat completions, tool calling, prompt-cache keys, and configurable reasoning effort.
 - Keeps conversation context, deduplication state, cooldowns, audit metadata, and settings in SQLite.
- - Includes optional read-only tools for looking up users, boards, news, entries, and earlier messages.
- - Provides allowlisted Wired-admin controls through DM commands (`!bot status`, `!bot enable`, `!bot effort`, and more).
- - Loads built-in and local plugins: plugins can listen to any chat/event, register commands like `!echo`, and use the full `@wired/client` API (including picture uploads).
+- Includes optional read-only tools for looking up users, boards, news, entries, and earlier messages.
+- Provides allowlisted Wired-admin controls through DM commands (`!bot status`, `!bot enable`, `!bot effort`, `!bot plugins`, and more).
+- Loads built-in and local plugins: plugins can listen to any chat/event, register commands, use the full `@wired/client` API (including picture uploads), and be managed through admin commands or a CLI validator.
 
 Wired writes are **off by default**. Set `WIRED_ALLOW_WRITE=1` only when you want the bot to participate; use `dry-run` or `observe` first.
 
@@ -158,9 +158,9 @@ docker compose -f compose.yaml -f compose.icon.yaml up -d
 
 For a plain `docker run`, mount it explicitly, for example `-v "$PWD/your-icon.png:/app/icon.png:ro"` with `BOT_ICON_PATH=/app/icon.png`.
 
- The image runs as the non-root `bun` user, stores state in `/data/state.db`, and uses a persistent volume. Pass configuration through environment variables or `--env-file .env`. The container does not bake in any secrets or `.env`.
+The image runs as the non-root `bun` user, stores state in `/data/state.db`, and uses a persistent volume. Pass configuration through environment variables or `--env-file .env`. The container does not bake in any secrets or `.env`.
 
-Local plugins are not baked into the image. Compose mounts `./plugins` read-only at `/app/plugins`; plugin data goes under `/data/plugins/<name>` on the persistent volume. Set `BOT_PLUGINS=echo,imagebot` in `.env` to enable a mounted plugin named `plugins/imagebot.ts`.
+Local plugins are not baked into the image. Compose mounts `./plugins` read-only at `/app/plugins`; plugin data goes under `/data/plugins/<name>` on the persistent volume. Set `BOT_PLUGINS=echo,imagebot` in `.env` to enable a mounted plugin named `plugins/imagebot.ts`, or use `!bot plugins enable imagebot` in an admin DM for the next restart.
 
 GitHub Actions runs typecheck/tests and builds a multi-architecture image (`linux/amd64`, `linux/arm64`). Pushes to `main`, version tags, and manual runs publish to GHCR:
 
@@ -170,17 +170,45 @@ docker pull ghcr.io/docmeth02/wired-bot:latest
 
 Pull requests build the image without pushing it.
 
- ## Plugins
+## Plugins
 
 Plugins are trusted local code loaded at startup from `BOT_PLUGINS` (comma-separated names; default `echo`). Built-in plugins live in `src/plugins/`; external plugins are `<BOT_PLUGINS_DIR>/<name>.ts` (or `.js`), default `./plugins`, and take precedence over built-ins of the same name. Missing or invalid plugins abort startup instead of being silently ignored. Set `BOT_PLUGINS=` (empty) to disable plugins. See [docs/plugins.md](docs/plugins.md) for the full author and operator reference.
 
-Built-in `echo`:
+### Built-in plugins
 
-```text
-!echo hello world
+The image includes these built-ins. Enable them with `BOT_PLUGINS=echo,help,dice,karma,reminder,memegen` or manage them as described below:
+
+| Plugin | Commands / triggers | What it demonstrates |
+| --- | --- | --- |
+| `echo` | `!echo <text>` | Minimal command/reply plugin. |
+| `help` | `!help`, `!help <command-or-plugin>` | Plugin metadata and command registry. |
+| `dice` | `!roll 2d6+3`, `!calc 2*(3+4)` | Safe expression parser, no `eval`. |
+| `karma` | `name++`, `name--`, `!karma [name]`, `!karma top`, `!karma reset <name>` (admin) | Passive message listener and JSON persistence. |
+| `reminder` | `!remind 2h <text>`, `!reminders`, `!remind cancel <id>` | Timers, persistence, and cleanup. |
+| `memegen` | `!meme <template> <top>;<bottom>` | HTTPS image fetch and Wired picture upload. |
+
+Plugin commands work in public chat, private chats, DMs, and board/topic entries. A matched plugin command is consumed and does not trigger the LLM.
+
+### Plugin management
+
+List and validate installed plugins without connecting to Wired:
+
+```sh
+bun run plugins list
+bun run plugins validate dice
 ```
 
-`!echo` works in public chat, private chats, DMs, and board/topic entries. A matched plugin command is consumed and does not trigger the LLM.
+Allowlisted Wired admins can manage plugins by DM:
+
+```text
+!bot plugins
+!bot plugins info memegen
+!bot plugins enable karma
+!bot plugins disable echo
+!bot plugins reset
+```
+
+Plugin enable/disable changes persist as a runtime override and apply after a restart. See [docs/plugins.md](docs/plugins.md) for full plugin author and operator documentation.
 
 A plugin module default-exports an object:
 
@@ -210,8 +238,8 @@ Plugin context:
 - `ctx.actions`: gated convenience wrappers for `sendChat`, `sendPrivate`, `writeBoard`, `reply`, `editEntry`, `deleteEntry`, `react`, `uploadPicture`, and `downloadPicture`. They sanitize text and enforce `mode`/`WIRED_ALLOW_WRITE`; dry-run logs instead of writing.
 - `ctx.on("message")`: normalized messages from public chats, private chats, DMs, and boards/topics, including edits and action (`/me`) events. Returns `true` to consume.
 - `ctx.on("entryRemoved" | "connection" | "raw")`: deleted entries, connection state, and every raw `HubEvent` from the client.
-- `ctx.command(name, handler, { adminOnly? })`: registers `!name` (prefix from `BOT_COMMAND_PREFIX`, default `!`). `!name` is case-insensitive; `adminOnly` requires a Wired admin in `BOT_ADMIN_ALLOWLIST` with the server `admin` flag.
-- `ctx.isAdmin(sender)`, `ctx.dataDir` (`<BOT_DATA_DIR>/plugins/<name>`), `ctx.logger`, and `ctx.mode` (`run` or `dry-run`).
+- `ctx.command(name, handler, { adminOnly?, description? })`: registers `!name` (prefix from `BOT_COMMAND_PREFIX`, default `!`). `!name` is case-insensitive; `adminOnly` requires a Wired admin in `BOT_ADMIN_ALLOWLIST` with the server `admin` flag.
+- `ctx.isAdmin(sender)`, `ctx.dataDir` (`<BOT_DATA_DIR>/plugins/<name>`), `ctx.logger`, `ctx.mode` (`run` or `dry-run`), `ctx.commandPrefix`, `ctx.listCommands()`, `ctx.listPlugins()`, and `ctx.onDispose(fn)`.
 
 Message handlers run after self-filtering and core admin commands, before runtime/target filters and the LLM trigger, so plugins can listen to any chat even when the bot's LLM is disabled. Plugin errors are logged per plugin and do not crash the bot or the event loop; `BOT_PLUGIN_TIMEOUT_MS` (default 10000, `0` disables) bounds each handler.
 
@@ -228,13 +256,13 @@ A personal plugin can live in `plugins/` (ignored by git and Docker builds; `dat
 - Shared spaces: `@nick`, wake prefix, or reply to the bot; edited messages are re-evaluated once but already-answered entries are not answered twice. Bare nick words are ignored unless added explicitly to `BOT_WAKE_PREFIXES`.
 - DMs: always answered unless the sender is a verified admin using the control prefix.
 - News: admin-authored news mentions can produce a single follow-up within cooldown limits.
-- Admin commands are available only to allowlisted users who also have Wired admin rights (`!bot status`, `!bot targets ...`, `!bot model ...`, `!bot effort ...`, `!bot say ...`, `!bot news ...`).
+- Admin commands are available only to allowlisted users who also have Wired admin rights (`!bot status`, `!bot targets ...`, `!bot model ...`, `!bot effort ...`, `!bot say ...`, `!bot news ...`, `!bot plugins ...`).
 
 ## Project layout
 
 ```
 src/            Bot runtime, LLM adapter, renderer, policy, state, CLI, plugin host
-src/plugins/    Built-in plugins (echo)
+src/plugins/    Built-in plugins (echo, help, dice, karma, reminder, memegen)
 test/           Offline unit/mock tests (optional local live test)
 docs/           Plugin author and operator documentation
 plugins/        Local/external plugins, ignored by git and Docker (created by user)

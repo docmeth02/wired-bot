@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { AdminController, type AdminActions } from "../src/admin.ts";
 import { silentLogger } from "../src/log.ts";
 import {
+  effectivePlugins,
   extractMention,
   getRuntimeSettings,
   isAdminUser,
@@ -32,6 +33,10 @@ function makeActions() {
     postNews: async (text) => {
       calls.push({ op: "news", args: [text] });
       return "posted";
+    },
+    plugins: async (args, actor) => {
+      calls.push({ op: "plugins", args: [args, actor] });
+      return "plugins ok";
     },
   };
   return { actions, calls };
@@ -106,6 +111,12 @@ describe("policy helpers", () => {
     expect(isTargetMatched(runtime.targets ?? [], "c1")).toBe(true);
     expect(isTargetMatched(runtime.targets ?? [], "c2")).toBe(false);
     expect(isTargetMatched(runtime.targets ?? [], "b5")).toBe(false);
+
+    const pluginConfig = makeConfig({ BOT_PLUGINS: "echo,help" });
+    expect(effectivePlugins(pluginConfig, runtime)).toEqual(["echo", "help"]);
+    saveRuntimeSettings(state, { enabled: true, plugins: ["dice", "DICE", "help"] }, "admin");
+    expect(getRuntimeSettings(state).plugins).toEqual(["dice", "help"]);
+    expect(effectivePlugins(pluginConfig, getRuntimeSettings(state))).toEqual(["dice", "help"]);
   });
 });
 
@@ -224,6 +235,20 @@ describe("AdminController", () => {
     const result = await controller.handle(`!bot instruction set ${tooLong}`, adminUser, "dm");
     expect(result.reply).toContain("exceeds 8192 bytes");
     expect(getRuntimeSettings(state).instruction).toBeUndefined();
+  });
+
+  test("admin plugin command delegates and audits mutations", async () => {
+    const config = makeConfig();
+    const state = new BotState(":memory:");
+    const { actions, calls } = makeActions();
+    const controller = new AdminController(config, state, actions, silentLogger);
+    const result = await controller.handle("!bot plugins enable dice", adminUser, "dm");
+    expect(result).toEqual({ handled: true, reply: "plugins ok" });
+    expect(calls).toContainEqual({ op: "plugins", args: ["enable dice", "admin"] });
+    expect(state.getAudit().some((entry) => entry.command === "plugins")).toBe(true);
+
+    expect(await controller.handle("!bot plugins list", normalUser, "dm")).toEqual({ handled: true });
+    expect(await controller.handle("!bot plugins list", adminUser, "public")).toEqual({ handled: true });
   });
 
   test("news action requires news/write gate unless dry-run", async () => {

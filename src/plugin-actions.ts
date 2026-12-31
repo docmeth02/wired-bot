@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { WiredError, type OutgoingAttribute, type WiredClient } from "@wired/client";
+import { WiredError, type BoardInfo, type OutgoingAttribute, type WiredClient } from "@wired/client";
 import type { BotBudgets } from "./budget.ts";
 import type { BotConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
 import type {
   PluginActions,
   PluginAttachedPicture,
+  PluginBoardCreateResult,
+  PluginBoardEditResult,
   PluginMessageEvent,
   PluginMode,
   PluginSendOptions,
@@ -23,6 +25,46 @@ export interface PluginActionsOptions {
 }
 
 const actionSignal = new AsyncLocalStorage<AbortSignal>();
+const BOARD_ATTRIBUTE_NAMES: Record<string, true> = {
+  about: true,
+  bulletin: true,
+  news: true,
+  public: true,
+  write: true,
+  answer: true,
+  position: true,
+  topics: true,
+  last: true,
+  unread: true,
+  closed: true,
+  access: true,
+};
+
+function validateBoardAttributes(attributes: OutgoingAttribute[]): void {
+  for (const attribute of attributes) {
+    const [name, value] = attribute;
+    if (BOARD_ATTRIBUTE_NAMES[name] !== true) {
+      throw new WiredError("INVALID_ARGUMENT", `Unsupported board attribute: ${name}`);
+    }
+    if (typeof value !== "string") {
+      throw new WiredError("INVALID_ARGUMENT", `Board attribute ${name} must be a string`);
+    }
+  }
+}
+
+function resolveBoardFromList(
+  boards: BoardInfo[],
+  name: string,
+  attributes: OutgoingAttribute[],
+): BoardInfo | undefined {
+  const about = attributes.find(([key]) => key === "about")?.[1];
+  if (about !== undefined) {
+    const markerMatch = boards.find((board) => board.name === name && board.about === about);
+    if (markerMatch) return markerMatch;
+    return boards.find((board) => board.about === about);
+  }
+  return boards.find((board) => board.name === name);
+}
 
 /** Run plugin work with the dispatch timeout signal inherited by ctx.actions calls. */
 export function runWithPluginSignal<T>(signal: AbortSignal, fn: () => T | Promise<T>): T | Promise<T> {
@@ -108,6 +150,21 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
     return attributes;
   };
 
+  const resolveBoardEntryId = async (conversation: string, text: string): Promise<string | undefined> => {
+    if (!client.hasCapability("entries")) return undefined;
+    try {
+      const page = await client.entries(conversation, { limit: 5, sort: "last" });
+      const matches = page.entries.filter((entry) => entry.text === text);
+      return matches[matches.length - 1]?.id;
+    } catch (error) {
+      logger.debug("plugin board entry id fallback failed", {
+        action: "writeBoard",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  };
+
   const send = async (
     action: "sendChat" | "sendPrivate" | "writeBoard",
     target: { chatId?: number; userId?: number; conversation?: string },
@@ -151,7 +208,11 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
       return {};
     }
     const result = await client.writeBoard(target.conversation!, safeText, attributes);
-    return result.id !== undefined ? { id: result.id } : {};
+    const id = result.id ?? result.entry?.id ?? (await resolveBoardEntryId(target.conversation!, safeText));
+    if (id === undefined) {
+      throw new WiredError("ENTRY_NOT_FOUND", "Board write succeeded but the created entry id could not be resolved");
+    }
+    return { id };
   };
 
   return {
@@ -169,6 +230,52 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
     },
     async writeBoard(conversation, text, sendOptions) {
       return send("writeBoard", { conversation }, text, sendOptions, true);
+    },
+    async createBoard(boardName, attributes = []): Promise<PluginBoardCreateResult> {
+      assertActive();
+      const safeName = boardName.trim();
+      if (!safeName || /[\u0000-\u001F\u007F-\u009F]/.test(safeName)) {
+        throw new WiredError("INVALID_ARGUMENT", "Board name must be non-empty without control characters");
+      }
+      validateBoardAttributes(attributes);
+      if (!client.hasCapability("boards")) {
+        throw new WiredError("CAPABILITY_UNAVAILABLE", "Boards need the Wired boards capability");
+      }
+      if (dryRun) {
+        logDryRun("createBoard", { name: safeName, attributeNames: attributes.map(([key]) => key) });
+        return { dryRun: true };
+      }
+      assertWriteAllowed("createBoard");
+      await budgets.write.acquire(currentPluginSignal());
+      assertActive();
+      const result = await client.createBoard(safeName, attributes);
+      let board = result.board;
+      let id = result.id ?? board?.id;
+      if (id === undefined) {
+        const boards = await client.boards();
+        board = resolveBoardFromList(boards, safeName, attributes);
+        id = board?.id;
+      }
+      if (id === undefined) {
+        throw new WiredError("BOARD_NOT_FOUND", `Board "${safeName}" was created but its id could not be resolved`);
+      }
+      return { id, ...(board !== undefined ? { board } : {}) };
+    },
+    async editBoard(boardId, attributes = []): Promise<PluginBoardEditResult> {
+      assertActive();
+      validateBoardAttributes(attributes);
+      if (!client.hasCapability("boards")) {
+        throw new WiredError("CAPABILITY_UNAVAILABLE", "Boards need the Wired boards capability");
+      }
+      if (dryRun) {
+        logDryRun("editBoard", { boardId, attributeNames: attributes.map(([key]) => key) });
+        return { dryRun: true };
+      }
+      assertWriteAllowed("editBoard");
+      await budgets.edit.acquire(currentPluginSignal());
+      assertActive();
+      const result = await client.editBoard(boardId, attributes);
+      return result.board !== undefined ? { board: result.board } : {};
     },
     async reply(event: PluginMessageEvent, text, sendOptions) {
       if (event.source === "chat") {

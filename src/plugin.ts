@@ -1,4 +1,5 @@
 import type {
+  BoardInfo,
   HubEvent,
   OutgoingAttribute,
   PictureInfo,
@@ -75,6 +76,22 @@ export interface PluginAttachedPicture {
   dryRun?: boolean;
 }
 
+export interface PluginBoardCreateResult {
+  id?: string;
+  board?: BoardInfo;
+  dryRun?: boolean;
+}
+
+export interface PluginBoardEditResult {
+  board?: BoardInfo;
+  dryRun?: boolean;
+}
+
+export interface PluginFormattedMarkdown {
+  text: string;
+  attributes: OutgoingAttribute[];
+}
+
 export interface PluginCommandInvocation {
   name: string;
   args: string;
@@ -126,6 +143,8 @@ export interface PluginActions {
   sendPrivate(userId: number, text: string, options?: PluginSendOptions): Promise<PluginSendResult>;
   writeBoard(conversation: string, text: string, options?: PluginSendOptions): Promise<PluginSendResult>;
   reply(event: PluginMessageEvent, text: string, options?: PluginSendOptions): Promise<PluginSendResult>;
+  createBoard(name: string, attributes?: OutgoingAttribute[]): Promise<PluginBoardCreateResult>;
+  editBoard(boardId: string, attributes?: OutgoingAttribute[]): Promise<PluginBoardEditResult>;
   editEntry(entryId: string, text: string, attributes?: OutgoingAttribute[]): Promise<void>;
   deleteEntry(entryId: string): Promise<void>;
   react(entryId: string, emoji: string): Promise<void>;
@@ -144,6 +163,8 @@ export interface PluginContext {
   readonly commandPrefix: string;
   readonly actions: PluginActions;
   isAdmin(sender: Pick<PluginSender, "admin" | "login">): boolean;
+  /** Convert Markdown to Wired text plus validated Wired style attributes. Never throws on malformed input. */
+  formatMarkdown(text: string): PluginFormattedMarkdown;
   listCommands(): PluginCommandInfo[];
   listPlugins(): PluginSummary[];
   on(kind: "message", handler: PluginMessageHandler): void;

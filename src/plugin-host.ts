@@ -23,7 +23,9 @@ import type {
   PluginRawHandler,
   PluginSummary,
 } from "./plugin.ts";
+import type { PluginFormattedMarkdown } from "./plugin.ts";
 import { createPluginActions, runWithPluginSignal } from "./plugin-actions.ts";
+import { formatWiredMarkdown, sanitizeWiredText } from "./style-adapter.ts";
 
 export interface PluginHostOptions {
   config: BotConfig;
@@ -103,6 +105,21 @@ const COMMAND_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function formatPluginMarkdown(text: string): PluginFormattedMarkdown {
+  const safe = sanitizeWiredText(text);
+  try {
+    const formatted = formatWiredMarkdown(safe);
+    if (formatted.style) {
+      return { text: formatted.text, attributes: [["style", formatted.style]] };
+    }
+    // If Wired styling was dropped (for example, the style attribute got too
+    // large), keep the raw Markdown so links and URLs are not silently lost.
+    return { text: formatted.text === safe ? formatted.text : safe, attributes: [] };
+  } catch {
+    return { text: safe, attributes: [] };
+  }
 }
 
 function scopedLogger(logger: Logger, pluginName: string): Logger {
@@ -388,6 +405,7 @@ export class PluginHost {
       commandPrefix: this.config.plugins.commandPrefix,
       actions: loaded.actions,
       isAdmin: (sender) => this.isAdminSender(sender),
+      formatMarkdown: (text) => formatPluginMarkdown(text),
       listCommands: () => this.listCommands(),
       listPlugins: () => this.listPlugins(),
       on: ((kind: string, handler: unknown) => {

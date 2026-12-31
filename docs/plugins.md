@@ -104,6 +104,7 @@ logged and does not stop other plugins from disposing.
 | --- | --- |
 | `ctx.client` | The full `@wired/client` `WiredClient`. Exposes every negotiated Wired feature, including messages, boards, edits, reactions, entries, profiles, settings, pictures, transfers, and `fence(...)`. |
 | `ctx.actions` | Gated convenience actions. Enforces `mode`, `WIRED_ALLOW_WRITE`, text sanitization, and shared write/edit/reaction budgets. Prefer these for normal replies. |
+| `ctx.formatMarkdown(text)` | Converts Markdown to Wired text plus validated `style` attributes. Total: malformed or oversized Markdown falls back to safe text/attributes rather than throwing. |
 | `ctx.logger` | Scoped logger (`debug`, `info`, `warn`, `error`). Values under sensitive keys such as `password`, `token`, `apikey`, and `prompt` are redacted by the bot logger. |
 | `ctx.mode` | `run` or `dry-run`. Plugins are not loaded in `observe` mode. |
 | `ctx.dataDir` | Persistent plugin directory: `<BOT_DATA_DIR>/plugins/<name>`. Created before `setup`. |
@@ -172,7 +173,9 @@ Notes:
   Deletions delivered by both edit and removal events are deduplicated by the
   bot. Return values are ignored; all registered removal handlers run.
 - `ctx.on("connection", (event) => ...)`: receives `{ state?, raw }` for
-  connection state events. Return values are ignored.
+  connection state events. Return values are ignored. Plugin timers are not
+  bounded by `BOT_PLUGIN_TIMEOUT_MS`: serialize polling, abort requests on
+  shutdown, catch timer errors, and clear timers via `ctx.onDispose()`.
 - `ctx.on("raw", (event) => ...)`: receives every raw `HubEvent` in run/dry-run
   mode before the bot's normal dispatch, including self messages and event
   types the bot otherwise ignores. Raw handlers cannot consume events and do not
@@ -221,7 +224,9 @@ capability, write-gate, or client errors.
 | --- | --- |
 | `sendChat(chatId, text, options?)` | Sends `SAY`/`ME` to a chat. Supports pictures, reply entry, and extra attributes. |
 | `sendPrivate(userId, text, options?)` | Sends a private message. Does not support `ME` actions or `replyEntryId`. |
-| `writeBoard(conversation, text, options?)` | Writes to a board/topic conversation (`b<n>` or `t<n>`). Supports pictures, reply entry, and extra attributes. |
+| `writeBoard(conversation, text, options?)` | Writes to a board/topic conversation (`b<n>` or `t<n>`). Returns the created entry `id` (resolved from the write response or recent entries). Supports pictures, reply entry, `title`, and extra attributes. |
+| `createBoard(name, attributes?)` | Creates a board and returns `{ id, board? }`. Validates board attributes and resolves the board id from `boards()` if the create response omits it; throws `BOARD_NOT_FOUND` if it cannot resolve. In dry-run returns `{ dryRun: true }`. |
+| `editBoard(boardId, attributes?)` | Edits board metadata (`about`, `public`, `write`, `answer`, `access`, etc.). Consumes the edit budget and is gated like other writes. |
 | `reply(event, text, options?)` | Replies to a message event: chat -> `sendChat`, DM -> `sendPrivate`, board -> `writeBoard` (replying to `event.entryId` when the change capability supports replies). `news` events throw. |
 | `editEntry(entryId, text, attributes?)` | Edits an existing entry. Consumes the shared edit budget. |
 | `deleteEntry(entryId)` | Deletes an entry. Consumes the shared write budget. |
@@ -239,11 +244,43 @@ capability, write-gate, or client errors.
 - Chat, board, edit, delete, reaction, and picture-upload actions wait on the
   same per-account budgets as the bot core. Under sustained load they can wait;
   a plugin timeout aborts the wait instead of leaving an untracked send queued.
-- Text is normalized with `sanitizeWiredText` before sending.
-- A message needs non-empty text or at least one picture; pictures require the
-  Wired `pictures` capability; replies require change capability v2; `ME`
-  actions cannot carry pictures.
-- `options.attributes` appends raw Wired outgoing attributes for advanced use.
+ - Text is normalized with `sanitizeWiredText` before sending.
+ - A message needs non-empty text or at least one picture; pictures require the
+   Wired `pictures` capability; replies require change capability v2; `ME`
+   actions cannot carry pictures.
+ - `options.attributes` appends raw Wired outgoing attributes for advanced use.
+ - `createBoard`/`editBoard` accept board attributes `about`, `bulletin`,
+   `news`, `public`, `write`, `answer`, `position`, `topics`, `last`, `unread`,
+   `closed`, and `access`. Unknown names throw `INVALID_ARGUMENT`.
+ - Action failures use `WiredError` codes such as `WRITE_DISABLED`,
+   `CAPABILITY_UNAVAILABLE`, `INVALID_ARGUMENT`, `BOARD_NOT_FOUND`, and
+   `ENTRY_NOT_FOUND`, plus budget/timeout errors. Check `error.code` to decide
+   whether to back off or report a problem.
+
+### Board topics and Markdown
+
+Wired has board topics and replies, not a separate thread object. A top-level
+board entry is a topic; pass a `title` attribute when creating it:
+
+```ts
+const board = await ctx.actions.createBoard("Releases wired", [
+  ["about", "wired-bot:github-releases:owner/repo"],
+]);
+if (board.id) {
+  const body = "Release v1.2.3\nSee [release notes](https://example.com/release)";
+  const formatted = ctx.formatMarkdown(body);
+  const entry = await ctx.actions.writeBoard(`b${board.id}`, `${formatted.text}\nmarker`, {
+    attributes: [["title", "wired v1.2.3"], ...formatted.attributes],
+  });
+  if (entry.id) {
+    // Persist entry.id to update the same release topic on later polls.
+  }
+}
+```
+
+Prefer `ctx.formatMarkdown` over hand-written `style` ranges. Truncate text
+before formatting, keep any tracking marker at the end, and stay inside
+`ctx.client.maxTextBytes` / `ctx.client.lineLimit` when connected.
 
 ### Pictures
 

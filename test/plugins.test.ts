@@ -23,7 +23,7 @@ class FakePluginClient {
   nextPicture = 101;
 
   hasCapability(name: string): boolean {
-    return name === "pictures" ? this.pictures : name === "change" || name === "entries";
+    return name === "pictures" ? this.pictures : name === "change" || name === "entries" || name === "boards";
   }
 
   hasCapabilityVersion(name: string, version: number): boolean {
@@ -43,8 +43,42 @@ class FakePluginClient {
 
   async writeBoard(conversation: string, text: string, attributes: OutgoingAttribute[]): Promise<{ accepted: boolean; conversation: string; id?: string }> {
     this.calls.push({ op: "writeBoard", conversation, text, attributes });
-    return { accepted: true, conversation, id: "board-1" };
+    return { accepted: true, conversation, id: this.writeBoardId };
   }
+
+  writeBoardId: string | undefined = "board-1";
+  boardId = "42";
+  createBoardId: string | undefined = "42";
+  createBoardBoard = true;
+  boardsList: Array<{ id: string; name: string; about?: string }> = [];
+
+  async boards(): Promise<Array<{ id: string; name: string; about?: string }>> {
+    this.calls.push({ op: "boards" });
+    return this.boardsList;
+  }
+
+  async createBoard(name: string, attributes: OutgoingAttribute[]): Promise<{ id?: string; board?: { id: string; name: string; about?: string } }> {
+    this.calls.push({ op: "createBoard", name, attributes });
+    const about = attributes.find(([key]) => key === "about")?.[1];
+    return {
+      ...(this.createBoardId !== undefined ? { id: this.createBoardId } : {}),
+      ...(this.createBoardBoard
+        ? { board: { id: this.createBoardId ?? this.boardId, name, ...(about !== undefined ? { about } : {}) } }
+        : {}),
+    };
+  }
+
+  async editBoard(id: string, attributes: OutgoingAttribute[]): Promise<{ board?: { id: string; name: string; about?: string } }> {
+    this.calls.push({ op: "editBoard", id, attributes });
+    return { board: { id, name: "edited" } };
+  }
+
+  async entries(conversation: string, options?: { limit?: number; sort?: string }): Promise<{ conversation: string; entries: Array<{ id: string; text: string }>; more: boolean }> {
+    this.calls.push({ op: "entries", conversation, options });
+    return { conversation, entries: this.boardEntries, more: false };
+  }
+
+  boardEntries: Array<{ id: string; text: string }> = [];
 
   async attachPicture(name: string, data: Buffer): Promise<{ picture: string; type: string; size: number; name: string }> {
     this.calls.push({ op: "attachPicture", name, bytes: data.length });
@@ -585,6 +619,175 @@ describe("plugin discovery and catalog", () => {
     } finally {
       await host.dispose();
       rmSync(dataDir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("plugin board actions and formatting", () => {
+  const boardPlugin = `
+    export default {
+      name: "boards",
+      setup(ctx) {
+        ctx.command("board", async (_inv, event) => {
+          const created = await ctx.actions.createBoard("Releases wired", [["about", "marker"]]);
+          const boardId = created.id ?? "dry";
+          const edited = await ctx.actions.editBoard(boardId, [["about", "updated-marker"]]);
+          const written = await ctx.actions.writeBoard("b" + boardId, "hello", {
+            attributes: [["title", "Hello"]],
+          });
+          const formatted = ctx.formatMarkdown("See [release](https://example.com/r) and **now**");
+          const styled = await ctx.actions.writeBoard("b" + boardId, formatted.text, {
+            attributes: formatted.attributes,
+          });
+          await ctx.actions.reply(event, JSON.stringify({
+            created,
+            edited: edited.board !== undefined,
+            written,
+            formatted,
+            styled,
+          }));
+        });
+        ctx.command("fallback", async (_inv, event) => {
+          const written = await ctx.actions.writeBoard("b42", "fallback text");
+          await ctx.actions.reply(event, JSON.stringify(written));
+        });
+        ctx.command("fallbackboard", async (_inv, event) => {
+          const created = await ctx.actions.createBoard("Fallback", [["about", "fallback-marker"]]);
+          await ctx.actions.reply(event, JSON.stringify(created));
+        });
+        ctx.command("badboard", async (_inv, event) => {
+          try {
+            await ctx.actions.createBoard("Bad", [["bogus", "1"]]);
+          } catch (err) {
+            const code = String(err && err.code);
+            const message = String(err && err.message);
+            ctx.logger.info("badboard rejected", { code, error: message });
+            await ctx.actions.reply(event, code + ":" + message);
+          }
+        });
+      },
+    };
+  `;
+
+  test("createBoard, editBoard, writeBoard and formatMarkdown are exposed through actions", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(path.join(pluginsDir, "boards.ts"), boardPlugin);
+    const client = new FakePluginClient();
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "boards", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+    );
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("!board"))).toBe(true);
+      expect(client.calls.find((call) => call.op === "createBoard")).toMatchObject({
+        op: "createBoard",
+        name: "Releases wired",
+        attributes: [["about", "marker"]],
+      });
+      expect(client.calls.find((call) => call.op === "editBoard")).toMatchObject({
+        op: "editBoard",
+        id: "42",
+        attributes: [["about", "updated-marker"]],
+      });
+      expect(client.calls.find((call) => call.op === "writeBoard")).toMatchObject({
+        op: "writeBoard",
+        conversation: "b42",
+        text: "hello",
+        attributes: [["title", "Hello"]],
+      });
+      const reply = client.calls.find((call) => call.op === "sendChat" && typeof call.text === "string" && String(call.text).startsWith("{"));
+      const payload = JSON.parse(String(reply?.text));
+      expect(payload.created).toEqual({ id: "42", board: { id: "42", name: "Releases wired", about: "marker" } });
+      expect(payload.edited).toBe(true);
+      expect(payload.written).toEqual({ id: "board-1" });
+      expect(payload.formatted.text).toBe("See release and now");
+      expect(payload.formatted.attributes).toEqual([
+        ["style", expect.stringContaining("link:4,7:https://example.com/r")],
+      ]);
+      expect(String(payload.formatted.attributes[0][1])).toContain("bold:16,3");
+      expect(payload.styled).toEqual({ id: "board-1" });
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("writeBoard resolves a missing entry id from recent board entries", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(path.join(pluginsDir, "boards.ts"), boardPlugin);
+    const client = new FakePluginClient();
+    client.writeBoardId = undefined;
+    client.boardEntries = [{ id: "99", text: "fallback text" }];
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "boards", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+    );
+    try {
+      await host.load();
+      await host.dispatchMessage(chatEvent("!fallback"));
+      expect(client.calls.some((call) => call.op === "entries")).toBe(true);
+      const reply = client.calls.find((call) => call.op === "sendChat" && String(call.text).includes("99"));
+      expect(reply?.text).toBe('{"id":"99"}');
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("createBoard resolves a missing board id from the board list", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(path.join(pluginsDir, "boards.ts"), boardPlugin);
+    const client = new FakePluginClient();
+    client.createBoardId = undefined;
+    client.createBoardBoard = false;
+    client.boardsList = [{ id: "77", name: "Fallback", about: "fallback-marker" }];
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "boards", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+    );
+    try {
+      await host.load();
+      await host.dispatchMessage(chatEvent("!fallbackboard"));
+      const reply = client.calls.find((call) => call.op === "sendChat" && String(call.text).includes('"77"'));
+      expect(reply?.text).toBe('{"id":"77","board":{"id":"77","name":"Fallback","about":"fallback-marker"}}');
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("board actions validate attributes and honor dry-run", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(path.join(pluginsDir, "boards.ts"), boardPlugin);
+    const client = new FakePluginClient();
+    const lines: string[] = [];
+    const dry = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "boards", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+      "dry-run",
+      lines,
+    );
+    try {
+      await dry.host.load();
+      await dry.host.dispatchMessage(chatEvent("!board"));
+      expect(client.calls.filter((call) => call.op === "writeBoard" || call.op === "createBoard" || call.op === "editBoard")).toHaveLength(0);
+      expect(lines.some((line) => line.includes("plugin dry-run would write") && line.includes("createBoard"))).toBe(true);
+      expect(lines.some((line) => line.includes("plugin dry-run would write") && line.includes("editBoard"))).toBe(true);
+
+      await dry.host.dispatchMessage(chatEvent("!badboard"));
+      expect(lines.some((line) => line.includes("Unsupported board attribute: bogus"))).toBe(true);
+    } finally {
+      await dry.host.dispose();
+      rmSync(dir, { recursive: true, force: true });
       rmSync(pluginsDir, { recursive: true, force: true });
     }
   });

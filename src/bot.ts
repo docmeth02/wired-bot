@@ -200,6 +200,14 @@ export class WiredBot {
         client: options.client,
         budgets: this.budgets,
         logger: this.logger,
+        llm: this.llm,
+        llmDefaults: () => {
+          const runtime = getRuntimeSettings(this.state);
+          return {
+            preset: effectiveModelPreset(this.config, runtime),
+            reasoningEffort: effectiveReasoningEffort(this.config, runtime),
+          };
+        },
         enabled: effectivePlugins(this.config, getRuntimeSettings(this.state)),
       });
     }

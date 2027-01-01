@@ -59,7 +59,7 @@ The README is intentionally a short overview. Full documentation lives in [`docs
 | [First steps with the bot](docs/first-steps.md) | Docker setup, certificate fingerprint, a safe dry run, the first run, and the first admin commands. |
 | [How the bot behaves](docs/builtin-functions.md) | Triggers, reply delivery, streaming, context, read-only tools, auto-join, limits, safety, and state. |
 | [Admin commands](docs/admin-commands.md) | Every `!bot` command with syntax, examples, responses, and audit behavior. |
-| [Plugins that come with the bot](docs/builtin-plugins.md) | How to use `echo`, `help`, `dice`, `karma`, `reminder`, and `memegen`. |
+| [Plugins that come with the bot](docs/builtin-plugins.md) | How to use `echo`, `help`, `dice`, `karma`, `reminder`, `memegen`, and `tldr`. |
 | [Writing plugins](docs/plugins.md) | Plugin API, events, actions, pictures, management, local plugins, and tests for plugin authors. |
 | [Configuration](docs/configuration.md) | All environment variables, presets, reasoning effort, prompt caching, TLS settings, and examples. |
 | [Running the bot from the command line](docs/cli.md) | Modes (`observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, `plugins`), options, and troubleshooting. |
@@ -67,7 +67,7 @@ The README is intentionally a short overview. Full documentation lives in [`docs
 
 ## Plugins
 
-Plugins are trusted local code loaded at startup from `BOT_PLUGINS` (comma-separated; config fallback `echo`; `.env.example` enables the built-in demos `echo,help,dice,karma,reminder,memegen`). External plugins live in `BOT_PLUGINS_DIR` (default `./plugins`) and take precedence over built-ins of the same name. A missing or invalid enabled plugin aborts startup.
+Plugins are trusted local code loaded at startup from `BOT_PLUGINS` (comma-separated; config fallback `echo`; `.env.example` enables the built-in demos `echo,help,dice,karma,reminder,memegen,tldr`). External plugins live in `BOT_PLUGINS_DIR` (default `./plugins`) and take precedence over built-ins of the same name. A missing or invalid enabled plugin aborts startup. Plugins can access the bot's configured LLM through the isolated `ctx.llm` interface.
 
 Admin plugin management is available in DM:
 
@@ -85,7 +85,7 @@ Plugin data is stored under `<BOT_DATA_DIR>/plugins/<name>`. Local plugins and d
 
 ```text
 src/            Bot runtime, LLM adapter, renderer, policy, state, CLI, plugin host
-src/plugins/    Built-in plugins (echo, help, dice, karma, reminder, memegen)
+src/plugins/    Built-in plugins (echo, help, dice, karma, reminder, memegen, tldr)
 test/           Offline unit/mock tests (optional local live test)
 docs/           Detailed documentation
 plugins/        Local/external plugins, ignored by git and Docker

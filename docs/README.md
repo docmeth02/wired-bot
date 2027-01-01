@@ -9,7 +9,7 @@ This page helps you find the full wired-bot documentation in the repository. The
 | [First steps with the bot](first-steps.md) | Set up the bot on a Wired Classic Server with Docker, try it safely, and send the first messages. |
 | [How the bot behaves](builtin-functions.md) | Message sources, triggers, replies and streaming, context/history, read-only tools, reactions, auto-join, cooldowns, budgets, safety, and state. |
 | [Admin commands](admin-commands.md) | Every `!bot` command with syntax, examples, responses, permissions, persistence, and audit behavior. |
-| [Plugins that come with the bot](builtin-plugins.md) | How to use the six bundled plugins and their commands. |
+| [Plugins that come with the bot](builtin-plugins.md) | How to use the seven bundled plugins and their commands. |
 | [Writing plugins](plugins.md) | Plugin API, events, actions, pictures, management, external/local plugin loading, and tests. |
 | [Configuration](configuration.md) | Every environment variable, defaults, LLM presets/reasoning effort/prompt caching, TLS settings, and example configs. |
 | [Running the bot from the command line](cli.md) | CLI modes (`observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, `plugins`), options, and troubleshooting. |

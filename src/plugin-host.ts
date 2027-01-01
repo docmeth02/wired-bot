@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { WiredError, type HubEvent, type WiredClient } from "@wired/client";
 import type { BotBudgets } from "./budget.ts";
 import type { BotConfig } from "./config.ts";
+import { LlmClient } from "./llm.ts";
 import type { Logger } from "./log.ts";
 import type {
   BotPlugin,
@@ -25,6 +26,12 @@ import type {
 } from "./plugin.ts";
 import type { PluginFormattedMarkdown } from "./plugin.ts";
 import { createPluginActions, runWithPluginSignal } from "./plugin-actions.ts";
+import {
+  createPluginLlm,
+  type PluginLlmBackend,
+  type PluginLlmDefaults,
+  type PluginLlmHandle,
+} from "./plugin-llm.ts";
 import { formatWiredMarkdown, sanitizeWiredText } from "./style-adapter.ts";
 
 export interface PluginHostOptions {
@@ -35,6 +42,10 @@ export interface PluginHostOptions {
   logger: Logger;
   /** Effective plugin list after runtime overrides; defaults to config.plugins.enabled. */
   enabled?: string[];
+  /** Configured bot LLM backend; defaults to a new LlmClient using the same config. */
+  llm?: PluginLlmBackend;
+  /** Current effective chat model defaults for plugin calls. */
+  llmDefaults?: () => PluginLlmDefaults;
 }
 
 export interface PluginCandidate {
@@ -85,6 +96,7 @@ interface LoadedPlugin {
   source: string;
   builtin: boolean;
   actions: PluginActions;
+  llm: PluginLlmHandle;
   messageHandlers: PluginMessageHandler[];
   entryRemovedHandlers: PluginEntryRemovedHandler[];
   connectionHandlers: PluginConnectionHandler[];
@@ -324,6 +336,8 @@ export class PluginHost {
   private readonly client: WiredClient;
   private readonly budgets: BotBudgets;
   private readonly logger: Logger;
+  private readonly llm: PluginLlmBackend;
+  private readonly llmDefaults?: () => PluginLlmDefaults;
   private readonly enabledNames: string[];
   private readonly plugins: LoadedPlugin[] = [];
   private readonly commands = new Map<string, RegisteredCommand>();
@@ -336,6 +350,8 @@ export class PluginHost {
     this.client = options.client;
     this.budgets = options.budgets;
     this.logger = options.logger;
+    this.llm = options.llm ?? new LlmClient(this.config, this.logger);
+    this.llmDefaults = options.llmDefaults;
     this.enabledNames = options.enabled ?? options.config.plugins.enabled;
   }
 
@@ -351,6 +367,15 @@ export class PluginHost {
         }
         const dataDir = path.join(this.config.dataDir, "plugins", plugin.name);
         mkdirSync(dataDir, { recursive: true });
+        const pluginLogger = scopedLogger(this.logger, plugin.name);
+        const llm = createPluginLlm({
+          name: plugin.name,
+          mode: this.mode,
+          config: this.config,
+          llm: this.llm,
+          logger: pluginLogger,
+          ...(this.llmDefaults ? { defaults: this.llmDefaults } : {}),
+        });
         const loaded: LoadedPlugin = {
           plugin,
           name: plugin.name,
@@ -366,13 +391,14 @@ export class PluginHost {
             budgets: this.budgets,
             logger: this.logger,
           }),
+          llm,
           messageHandlers: [],
           entryRemovedHandlers: [],
           connectionHandlers: [],
           rawHandlers: [],
           disposeHandlers: [],
         };
-        const context = this.createContext(loaded, dataDir);
+        const context = this.createContext(loaded, dataDir, pluginLogger);
         try {
           await this.runWithTimeout(name, "setup", () => plugin.setup(context));
         } catch (error) {
@@ -394,8 +420,7 @@ export class PluginHost {
     }
   }
 
-  private createContext(loaded: LoadedPlugin, dataDir: string): PluginContext {
-    const pluginLogger = scopedLogger(this.logger, loaded.name);
+  private createContext(loaded: LoadedPlugin, dataDir: string, pluginLogger: Logger): PluginContext {
     const context: PluginContext = {
       name: loaded.name,
       logger: pluginLogger,
@@ -404,6 +429,7 @@ export class PluginHost {
       dataDir,
       commandPrefix: this.config.plugins.commandPrefix,
       actions: loaded.actions,
+      llm: loaded.llm,
       isAdmin: (sender) => this.isAdminSender(sender),
       formatMarkdown: (text) => formatPluginMarkdown(text),
       listCommands: () => this.listCommands(),
@@ -590,6 +616,7 @@ export class PluginHost {
     if (this.disposed) return;
     this.disposed = true;
     for (const loaded of [...this.plugins].reverse()) {
+      loaded.llm.dispose();
       if (loaded.plugin.dispose) {
         try {
           await this.runWithTimeout(loaded.name, "dispose", () => loaded.plugin.dispose!());

@@ -6,6 +6,7 @@ import type {
   PictureReady,
   WiredClient,
 } from "@wired/client";
+import type { LlmUsage } from "./llm.ts";
 import type { Logger } from "./log.ts";
 
 export type PluginMode = "run" | "dry-run";
@@ -92,6 +93,45 @@ export interface PluginFormattedMarkdown {
   attributes: OutgoingAttribute[];
 }
 
+/** One message supplied by a plugin. System instructions use the top-level `system` field. */
+export interface PluginLlmMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface PluginLlmRequest {
+  /** Shorthand for a single user message. Mutually exclusive with `messages`. */
+  prompt?: string;
+  /** Optional plugin-owned system instruction; independent of the bot chat system prompt. */
+  system?: string;
+  /** Plugin-owned conversation history. No bot conversation history is added. */
+  messages?: PluginLlmMessage[];
+  /** Configured model preset; defaults to the bot's current effective preset. */
+  preset?: string;
+  /** Reasoning effort; defaults to the bot's current effective effort. */
+  reasoningEffort?: string;
+  /** Limits output tokens; capped by a preset's configured limit. */
+  maxOutputTokens?: number;
+  signal?: AbortSignal;
+}
+
+export interface PluginLlmResult {
+  text: string;
+  preset: string;
+  model: string;
+  durationMs: number;
+  usage?: LlmUsage;
+}
+
+export interface PluginLlm {
+  /**
+   * One-shot completion using the bot's configured OpenAI-compatible endpoint.
+   * Isolated from chat history, bot system prompt, tools, streaming, and prompt cache.
+   * Disabled in dry-run mode.
+   */
+  complete(request: PluginLlmRequest): Promise<PluginLlmResult>;
+}
+
 export interface PluginCommandInvocation {
   name: string;
   args: string;
@@ -162,6 +202,8 @@ export interface PluginContext {
   readonly dataDir: string;
   readonly commandPrefix: string;
   readonly actions: PluginActions;
+  /** Controlled, isolated access to the bot's configured LLM presets. */
+  readonly llm: PluginLlm;
   isAdmin(sender: Pick<PluginSender, "admin" | "login">): boolean;
   /** Convert Markdown to Wired text plus validated Wired style attributes. Never throws on malformed input. */
   formatMarkdown(text: string): PluginFormattedMarkdown;

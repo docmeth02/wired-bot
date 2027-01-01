@@ -86,6 +86,28 @@ describe("bot icon configuration", () => {
   });
 });
 
+describe("plugin LLM configuration", () => {
+  test("parses plugin LLM concurrency and per-minute limits", () => {
+    const defaults = loadBotConfig(baseEnv(), { loadDotEnv: false });
+    expect(defaults.plugins.llmMaxConcurrent).toBe(2);
+    expect(defaults.plugins.llmMaxPerMinute).toBe(12);
+
+    const custom = loadBotConfig(
+      baseEnv({ BOT_PLUGIN_LLM_MAX_CONCURRENT: "5", BOT_PLUGIN_LLM_MAX_PER_MINUTE: "0" }),
+      { loadDotEnv: false },
+    );
+    expect(custom.plugins.llmMaxConcurrent).toBe(5);
+    expect(custom.plugins.llmMaxPerMinute).toBe(0);
+
+    expect(() =>
+      loadBotConfig(baseEnv({ BOT_PLUGIN_LLM_MAX_CONCURRENT: "0" }), { loadDotEnv: false }),
+    ).toThrow();
+    expect(() =>
+      loadBotConfig(baseEnv({ BOT_PLUGIN_LLM_MAX_PER_MINUTE: "-1" }), { loadDotEnv: false }),
+    ).toThrow();
+  });
+});
+
 describe("LLM effort and prompt cache configuration", () => {
   test("defaults reasoning effort to low, Muse levels, and prompt cache key", () => {
     const config = loadBotConfig(

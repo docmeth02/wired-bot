@@ -31,6 +31,8 @@ export interface BotConfig {
     enabled: string[];
     timeoutMs: number;
     commandPrefix: string;
+    llmMaxConcurrent: number;
+    llmMaxPerMinute: number;
   };
   streaming: {
     cadenceMs: number;
@@ -85,6 +87,7 @@ export interface BotConfig {
 }
 
 const DEFAULT_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"];
+export const LLM_PRESET_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 interface ModelEffortProfile {
   levels: string[];
@@ -121,7 +124,7 @@ function parseEffortLevels(raw: string | undefined, fallback: string[]): string[
   return [...new Set(levels)];
 }
 
-function normalizeEffort(value: string): string {
+export function normalizeEffort(value: string): string {
   const normalized = value.trim().toLowerCase();
   return ["off", "none", "disabled", "disable", "false", "0"].includes(normalized) ? "disabled" : normalized;
 }
@@ -266,7 +269,7 @@ function buildPresets(
     }
     for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
       const normalized = name.trim().toLowerCase();
-      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(normalized)) {
+      if (!LLM_PRESET_NAME_PATTERN.test(normalized)) {
         throw new WiredError("CONFIG_ERROR", `BOT_LLM_PRESETS preset name is invalid: ${name}`);
       }
       rawPresets.set(normalized, parsePresetObject(normalized, value));
@@ -388,6 +391,8 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
   }
   const pluginsDir = path.resolve(cwd, env.BOT_PLUGINS_DIR?.trim() || "./plugins");
   const pluginTimeoutMs = parseInteger(env, "BOT_PLUGIN_TIMEOUT_MS", 10_000, 0, 600_000);
+  const pluginLlmMaxConcurrent = parseInteger(env, "BOT_PLUGIN_LLM_MAX_CONCURRENT", 2, 1, 20);
+  const pluginLlmMaxPerMinute = parseInteger(env, "BOT_PLUGIN_LLM_MAX_PER_MINUTE", 12, 0, 600);
   const defaultPreset = (env.BOT_LLM_DEFAULT_PRESET?.trim() || "default").toLowerCase();
   const envEffortLevels = env.BOT_LLM_EFFORT_LEVELS === undefined
     ? undefined
@@ -460,6 +465,8 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
       enabled: uniquePluginNames,
       timeoutMs: pluginTimeoutMs,
       commandPrefix: commandPrefixRaw,
+      llmMaxConcurrent: pluginLlmMaxConcurrent,
+      llmMaxPerMinute: pluginLlmMaxPerMinute,
     },
     streaming: {
       cadenceMs: parseInteger(env, "BOT_STREAM_CADENCE_MS", 2400, 0, 3_600_000),

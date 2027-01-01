@@ -49,6 +49,7 @@ export interface CompleteRequest {
   signal?: AbortSignal;
   promptCacheKey?: string;
   reasoningEffort?: string;
+  maxOutputTokens?: number;
   onMetrics?: (metrics: LlmMetrics) => void;
 }
 
@@ -356,7 +357,8 @@ export class LlmClient {
       body.tool_choice = "auto";
     }
     if (preset.temperature !== undefined) body.temperature = preset.temperature;
-    if (preset.maxOutputTokens !== undefined) body.max_tokens = preset.maxOutputTokens;
+    const maxTokens = request.maxOutputTokens ?? preset.maxOutputTokens;
+    if (maxTokens !== undefined) body.max_tokens = maxTokens;
 
     const startedAt = performance.now();
     let firstContentAt: number | undefined;

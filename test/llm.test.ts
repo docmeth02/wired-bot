@@ -109,9 +109,11 @@ describe("LlmClient", () => {
         const client = new LlmClient(config, silentLogger);
         const result = await client.complete("default", {
           messages: [{ role: "user", content: "hi" }],
+          maxOutputTokens: 123,
         });
         expect(result).toBe("JSON answer");
         expect(requests[0].headers.get("authorization")).toBeNull();
+        expect(requests[0].body.max_tokens).toBe(123);
       },
     );
   });

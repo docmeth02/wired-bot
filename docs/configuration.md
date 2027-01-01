@@ -82,11 +82,13 @@ only when intended.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BOT_PLUGINS` | `echo` | Comma-separated plugin names to load. Empty disables all plugins. Built-ins: `echo`, `help`, `dice`, `karma`, `reminder`, `memegen`. Admin runtime overrides are stored in SQLite and applied on restart. |
+| `BOT_PLUGINS` | `echo` | Comma-separated plugin names to load. Empty disables all plugins. Built-ins: `echo`, `help`, `dice`, `karma`, `reminder`, `memegen`, `tldr`. Admin runtime overrides are stored in SQLite and applied on restart. |
 | `BOT_PLUGINS_DIR` | `./plugins` | Directory for external `.ts`/`.js` plugins and optional `.json` manifests. External plugins override built-ins with the same name. |
 | `BOT_DATA_DIR` | `./data` | Base directory for persistent plugin data: `<dataDir>/plugins/<name>`. In Docker this is `/data`, persisted by the volume. |
 | `BOT_COMMAND_PREFIX` | `!` | Plugin command prefix. Must be non-empty and contain no whitespace/control characters. |
 | `BOT_PLUGIN_TIMEOUT_MS` | `10000` | Timeout for setup, handlers, disposal, and plugin actions (`0`-`600000`, `0` disables timeout). |
+| `BOT_PLUGIN_LLM_MAX_CONCURRENT` | `2` | Maximum simultaneous plugin `ctx.llm.complete()` calls per plugin (`1`-`20`). |
+| `BOT_PLUGIN_LLM_MAX_PER_MINUTE` | `12` | Maximum plugin `ctx.llm.complete()` calls per plugin per minute (`0`-`600`, `0` disables the per-minute limit). |
 | `BOT_STATE_DB` | `./state.db` | SQLite path. Non-`run` modes use `:memory:`. Docker sets `/data/state.db`. The state DB is created with mode `0600` where supported. |
 | `BOT_ICON_PATH` | — | See identity section above. |
 
@@ -180,6 +182,11 @@ Preset object fields:
 Preset names are lowered and must match `[a-z0-9][a-z0-9_-]{0,31}`. A model
 preset is required for `run` and `dry-run --call-llm`; `observe`, `dry-run`,
 `stream-demo`, `fingerprint`, and `plugins list` can run without LLM settings.
+
+Plugins use the same configured presets and current effective preset/effort
+through `ctx.llm`. They cannot pass URLs, keys, or model names; see
+[plugin LLM interface](plugins.md#llm-interface) for isolation, limits, and
+error behavior.
 
 ### Reasoning effort
 

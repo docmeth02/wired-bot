@@ -1,6 +1,6 @@
 # Plugins that come with the bot
 
-This page shows how to use the six plugins that come with wired-bot. You can paste the examples into chat, direct messages, or boards; each section explains the commands and what they store. If you write plugins yourself, see [Writing plugins](plugins.md).
+This page shows how to use the seven plugins that come with wired-bot. You can paste the examples into chat, direct messages, or boards; each section explains the commands and what they store. If you write plugins yourself, see [Writing plugins](plugins.md).
 
 ## Contents
 
@@ -12,6 +12,7 @@ This page shows how to use the six plugins that come with wired-bot. You can pas
 | [`karma`](#karma) | Give or remove points with `name++` / `name--`. |
 | [`reminder`](#reminder) | Set, list, and cancel reminders. |
 | [`memegen`](#memegen) | Create and post a meme with `!meme`. |
+| [`tldr`](#tldr) | Summarize text with the bot's configured LLM. |
 | [Enabling the built-ins](#enabling-the-built-ins) | Choose which plugins load and manage them from chat. |
 
 All plugin commands are case-insensitive and are consumed before the LLM
@@ -47,7 +48,7 @@ Bot: Plugin commands:
      - !calc — Evaluate an arithmetic expression, e.g. !calc 2*(3+4).
      - !remind — Create, list, or cancel persistent reminders.
      ...
-     Loaded plugins: echo, help, dice, karma, reminder, memegen
+     Loaded plugins: echo, help, dice, karma, reminder, memegen, tldr
 ```
 
 Look up a command or plugin:
@@ -327,12 +328,64 @@ Bot: Usage: !meme <template> <top text>;<bottom text>
 Bot: Invalid meme request: Template must contain only letters, digits, underscores, or hyphens
 ```
 
+## `tldr`
+
+Summarizes supplied text using the bot's configured LLM through the isolated
+plugin interface (`ctx.llm`). It is not a conversation: the request includes no
+chat history, bot system prompt, tools, or prompt cache key. The plugin supplies
+its own system prompt and runs the model call in the background so the bot event
+loop is not blocked.
+
+### Usage
+
+```text
+!tldr <text>
+```
+
+Examples:
+
+```text
+!tldr The deployment is ready. All checks passed and the new version is live.
+Bot: TL;DR:
+     - Deployment succeeded and checks passed.
+     - The new version is live.
+
+!tldr
+Bot: Usage: !tldr <text>
+     Summarizes text using the bot's configured LLM (no chat history or tools).
+```
+
+- The reply starts with `TL;DR:` followed by the model's summary, formatted
+  through `ctx.formatMarkdown`.
+- It uses the bot's current effective preset and effort (`!bot model` and
+  `!bot effort`), caps output at 512 tokens, and sends no tools or history.
+- Empty or whitespace-only input shows usage.
+- Input is limited by the plugin LLM request cap (64 KiB UTF-8 including the
+  prompt framing). Longer input receives a short "text is too long or invalid"
+  reply.
+- In `dry-run`, no model request is sent. It logs
+  `dry-run would call plugin LLM` and replies
+  `Dry-run: would summarize <n> bytes with the configured LLM.` (the reply is
+  itself suppressed by the dry-run write gate).
+- A model timeout, busy/rate limit, empty response, or configuration error is
+  reported with a short user-facing message; the plugin logs only the safe error
+  kind, and the bot logs metadata without text content.
+- A sender is limited to one summary per conversation every 30 seconds; a
+  too-soon call replies with the remaining wait time.
+- Replies require `WIRED_ALLOW_WRITE=1` in `run` mode. The plugin stores no
+  state or files.
+
+The plugin calls `ctx.llm.complete()` with an `AbortController` tracked in
+`ctx.onDispose`, so plugin shutdown cancels an in-flight summary. See
+[Writing plugins](plugins.md#llm-interface) for the full LLM interface,
+limits, errors, and background-work guidance.
+
 ## Enabling the built-ins
 
-`.env.example` enables all six:
+`.env.example` enables all seven:
 
 ```dotenv
-BOT_PLUGINS=echo,help,dice,karma,reminder,memegen
+BOT_PLUGINS=echo,help,dice,karma,reminder,memegen,tldr
 ```
 
 Enable a subset:

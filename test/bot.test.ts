@@ -526,6 +526,49 @@ describe("WiredBot orchestration", () => {
     expect(state.getMessages("c1", 10).at(-1)).toMatchObject({ entryId: "11", text: "missed message" });
   });
 
+  test("DM triggers bypass chat cooldown and private chats use their own cooldown", async () => {
+    const port = new FakeWiredPort();
+    port.addUser(user);
+    port.chatsMap.set(5, { id: 5, members: new Set([100, 5]) });
+    const clock = new FakeClock();
+    port.pushEvent(event("private_message", { user: 5, message: "first dm", time: "d1" }));
+    port.pushEvent(event("private_message", { user: 5, message: "second dm", time: "d2" }));
+    port.pushEvent(event("chat", { chat: 5, user: 5, message: "@wiredbot first private", id: "1", time: "t1" }));
+    port.pushEvent(event("chat", { chat: 5, user: 5, message: "@wiredbot second private", id: "2", time: "t2" }));
+    const { bot, lines } = setup(
+      port,
+      "dry-run",
+      { BOT_USER_COOLDOWN_MS: "60000", BOT_PRIVATE_CHAT_COOLDOWN_MS: "0" },
+      { clock },
+    );
+    const started = bot.start();
+    await waitFor(() => lines.filter((line) => line.includes("dry-run would call LLM")).length === 4);
+    await stopBot(bot, started);
+    const plans = lines.filter((line) => line.includes("dry-run would call LLM"));
+    expect(plans.filter((line) => line.includes('"conversation":"dm:5"'))).toHaveLength(2);
+    expect(plans.filter((line) => line.includes('"conversation":"c5"'))).toHaveLength(2);
+  });
+
+  test("private chat cooldown suppresses a second trigger within its window", async () => {
+    const port = new FakeWiredPort();
+    port.addUser(user);
+    port.chatsMap.set(5, { id: 5, members: new Set([100, 5]) });
+    const clock = new FakeClock();
+    port.pushEvent(event("chat", { chat: 5, user: 5, message: "@wiredbot first", id: "1", time: "t1" }));
+    const { bot, lines } = setup(
+      port,
+      "dry-run",
+      { BOT_USER_COOLDOWN_MS: "0", BOT_PRIVATE_CHAT_COOLDOWN_MS: "1000" },
+      { clock },
+    );
+    const started = bot.start();
+    await waitFor(() => lines.filter((line) => line.includes("dry-run would call LLM")).length === 1);
+    port.pushEvent(event("chat", { chat: 5, user: 5, message: "@wiredbot second", id: "2", time: "t2" }));
+    await waitFor(() => lines.some((line) => line.includes("trigger suppressed by user cooldown")));
+    await stopBot(bot, started);
+    expect(lines.filter((line) => line.includes("dry-run would call LLM"))).toHaveLength(1);
+  });
+
   test("per-user cooldown suppresses a second mention within the window", async () => {
     const port = new FakeWiredPort();
     port.addUser(user);

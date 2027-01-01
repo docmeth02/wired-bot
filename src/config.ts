@@ -44,6 +44,7 @@ export interface BotConfig {
     maxJobs: number;
     maxAgeMs: number;
     perUserCooldownMs: number;
+    privateChatCooldownMs: number;
   };
   invites: {
     autoJoin: boolean;
@@ -437,6 +438,14 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
   const ackRaw = env.BOT_ACK_REACTION;
   const ackDisabled = ackRaw !== undefined && ["", "off", "none", "0", "false"].includes(ackRaw.trim().toLowerCase());
   const ackEmoji = ackDisabled ? undefined : ackRaw?.trim() || "👀";
+  const perUserCooldownMs = parseInteger(env, "BOT_USER_COOLDOWN_MS", 30_000, 0, 86_400_000);
+  const privateChatCooldownMs = parseInteger(
+    env,
+    "BOT_PRIVATE_CHAT_COOLDOWN_MS",
+    perUserCooldownMs,
+    0,
+    86_400_000,
+  );
 
   return {
     wired,
@@ -463,7 +472,8 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
     queue: {
       maxJobs: parseInteger(env, "BOT_QUEUE_MAX", 25, 1, 1000),
       maxAgeMs: parseInteger(env, "BOT_QUEUE_MAX_AGE_MS", 300_000, 1000, 86_400_000),
-      perUserCooldownMs: parseInteger(env, "BOT_USER_COOLDOWN_MS", 30_000, 0, 86_400_000),
+      perUserCooldownMs,
+      privateChatCooldownMs,
     },
     invites: {
       autoJoin: env.BOT_AUTOJOIN === undefined ? true : parseBool(env.BOT_AUTOJOIN),

@@ -104,7 +104,8 @@ See [plugins.md](plugins.md) and [builtin-plugins.md](builtin-plugins.md).
 | `BOT_REACTION_BUDGET` | `27` | Acknowledgement/plugin reactions per window. |
 | `BOT_QUEUE_MAX` | `25` | Maximum queued LLM triggers. Excess triggers are dropped with a warning. |
 | `BOT_QUEUE_MAX_AGE_MS` | `300000` | Queued triggers older than 5 minutes are dropped before processing. |
-| `BOT_USER_COOLDOWN_MS` | `30000` | Default per-sender, per-conversation trigger cooldown. Overridable at runtime with `!bot cooldown`. |
+| `BOT_USER_COOLDOWN_MS` | `30000` | Per-sender cooldown for the public chat (`c1`) and board/topic/news triggers. DMs are never cooled down. Overridable at runtime with `!bot cooldown`. |
+| `BOT_PRIVATE_CHAT_COOLDOWN_MS` | same as `BOT_USER_COOLDOWN_MS` | Per-sender cooldown for private group chats (`cN`, `N > 1`). Overridable independently at runtime with `!bot cooldown private`. |
 | `BOT_CONTEXT_MESSAGES` | `50` | Maximum stored messages per conversation and per prompt context. |
 | `BOT_CONTEXT_MAX_BYTES` | `32000` | Maximum bytes of conversation history included in an LLM prompt. |
 

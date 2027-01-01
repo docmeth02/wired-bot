@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { AdminController, type AdminActions } from "../src/admin.ts";
 import { silentLogger } from "../src/log.ts";
 import {
+  effectiveCooldownForConversation,
   effectivePlugins,
   extractMention,
   getRuntimeSettings,
@@ -100,6 +101,31 @@ describe("policy helpers", () => {
     expect(resolveNewsAdminAuthor("Admin", [adminUser], config, adminUser.id)).toBeUndefined();
   });
 
+  test("DMs have no cooldown; private chats have their own setting; other triggers use chat cooldown", () => {
+    const config = makeConfig({
+      BOT_USER_COOLDOWN_MS: "30000",
+      BOT_PRIVATE_CHAT_COOLDOWN_MS: "5000",
+    });
+    const state = new BotState(":memory:", 50);
+    const runtime = getRuntimeSettings(state);
+    expect(effectiveCooldownForConversation(config, runtime, "c1")).toBe(30_000);
+    expect(effectiveCooldownForConversation(config, runtime, "c5")).toBe(5_000);
+    expect(effectiveCooldownForConversation(config, runtime, "dm:5")).toBe(0);
+    expect(effectiveCooldownForConversation(config, runtime, "b2")).toBe(30_000);
+    expect(effectiveCooldownForConversation(config, runtime, "t2")).toBe(30_000);
+    expect(effectiveCooldownForConversation(config, runtime, "news")).toBe(30_000);
+
+    saveRuntimeSettings(state, { enabled: true, cooldownMs: 1_000, privateChatCooldownMs: 2_000 }, "admin");
+    const updated = getRuntimeSettings(state);
+    expect(effectiveCooldownForConversation(config, updated, "c1")).toBe(1_000);
+    expect(effectiveCooldownForConversation(config, updated, "c5")).toBe(2_000);
+
+    saveRuntimeSettings(state, { enabled: true, cooldownMs: 1_000 }, "admin");
+    const chatOnly = getRuntimeSettings(state);
+    expect(effectiveCooldownForConversation(config, chatOnly, "c1")).toBe(1_000);
+    expect(effectiveCooldownForConversation(config, chatOnly, "c5")).toBe(5_000);
+  });
+
   test("wake prefix and dm target matching", () => {
     const config = makeConfig();
     const state = new BotState(":memory:");
@@ -185,6 +211,19 @@ describe("AdminController", () => {
 
     await controller.handle("!bot cooldown 45", adminUser, "dm");
     expect(getRuntimeSettings(state).cooldownMs).toBe(45_000);
+    const privateCooldown = await controller.handle("!bot cooldown private 20", adminUser, "dm");
+    expect(privateCooldown.reply).toContain("Private chat cooldown set to 20s");
+    expect(getRuntimeSettings(state).privateChatCooldownMs).toBe(20_000);
+    const chatCooldown = await controller.handle("!bot cooldown chat 5", adminUser, "dm");
+    expect(chatCooldown.reply).toContain("Cooldown set to 5s");
+    expect(getRuntimeSettings(state).cooldownMs).toBe(5_000);
+    const resetPrivate = await controller.handle("!bot cooldown private default", adminUser, "dm");
+    expect(resetPrivate.reply).toContain("Private chat cooldown reset to default");
+    expect(getRuntimeSettings(state).privateChatCooldownMs).toBeUndefined();
+    const dmCooldown = await controller.handle("!bot cooldown dm 20", adminUser, "dm");
+    expect(dmCooldown.reply).toContain("DMs do not use a cooldown");
+    const extraArgs = await controller.handle("!bot cooldown private 5 extra", adminUser, "dm");
+    expect(extraArgs.reply).toContain("Usage:");
 
     const effort = await controller.handle("!bot effort high", adminUser, "dm");
     expect(effort.reply).toContain("Reasoning effort set to high");

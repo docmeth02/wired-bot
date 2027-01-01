@@ -9,6 +9,7 @@ export interface RuntimeSettings {
   persona?: string;
   targets?: string[];
   cooldownMs?: number;
+  privateChatCooldownMs?: number;
   modelPreset?: string;
   reasoningEffort?: string;
   wakePrefixes?: string[];
@@ -35,6 +36,14 @@ export function getRuntimeSettings(state: BotState): RuntimeSettings {
   if ("cooldownMs" in raw && typeof raw.cooldownMs === "number" && Number.isFinite(raw.cooldownMs) && raw.cooldownMs >= 0) {
     result.cooldownMs = Math.trunc(raw.cooldownMs);
   }
+  if (
+    "privateChatCooldownMs" in raw &&
+    typeof raw.privateChatCooldownMs === "number" &&
+    Number.isFinite(raw.privateChatCooldownMs) &&
+    raw.privateChatCooldownMs >= 0
+  ) {
+    result.privateChatCooldownMs = Math.trunc(raw.privateChatCooldownMs);
+  }
   if ("modelPreset" in raw && typeof raw.modelPreset === "string" && raw.modelPreset.length > 0) {
     result.modelPreset = raw.modelPreset;
   }
@@ -54,6 +63,7 @@ export function saveRuntimeSettings(state: BotState, settings: RuntimeSettings, 
   if (settings.persona !== undefined) cleaned.persona = settings.persona;
   if (settings.targets !== undefined) cleaned.targets = settings.targets;
   if (settings.cooldownMs !== undefined) cleaned.cooldownMs = settings.cooldownMs;
+  if (settings.privateChatCooldownMs !== undefined) cleaned.privateChatCooldownMs = settings.privateChatCooldownMs;
   if (settings.modelPreset !== undefined) cleaned.modelPreset = settings.modelPreset;
   if (settings.reasoningEffort !== undefined) cleaned.reasoningEffort = settings.reasoningEffort;
   if (settings.wakePrefixes !== undefined) cleaned.wakePrefixes = settings.wakePrefixes;
@@ -67,6 +77,24 @@ export function effectiveTargets(config: BotConfig, runtime: RuntimeSettings): s
 
 export function effectiveCooldownMs(config: BotConfig, runtime: RuntimeSettings): number {
   return runtime.cooldownMs ?? config.queue.perUserCooldownMs;
+}
+
+export function effectivePrivateChatCooldownMs(config: BotConfig, runtime: RuntimeSettings): number {
+  return runtime.privateChatCooldownMs ?? config.queue.privateChatCooldownMs;
+}
+
+export function effectiveCooldownForConversation(
+  config: BotConfig,
+  runtime: RuntimeSettings,
+  conversation: string,
+): number {
+  if (conversation.startsWith("dm:")) return 0;
+  const chat = /^c(\d+)$/.exec(conversation);
+  if (!chat) return effectiveCooldownMs(config, runtime);
+  const chatId = Number(chat[1]);
+  return Number.isSafeInteger(chatId) && chatId === 1
+    ? effectiveCooldownMs(config, runtime)
+    : effectivePrivateChatCooldownMs(config, runtime);
 }
 
 export function effectiveWakePrefixes(config: BotConfig, runtime: RuntimeSettings): string[] {

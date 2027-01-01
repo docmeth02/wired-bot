@@ -12,7 +12,7 @@ import {
   conversationAllowed,
   conversationForChat,
   conversationForDm,
-  effectiveCooldownMs,
+  effectiveCooldownForConversation,
   effectiveModelPreset,
   effectivePlugins,
   effectiveReasoningEffort,
@@ -932,7 +932,7 @@ export class WiredBot {
     const runtime = getRuntimeSettings(this.state);
     if (!runtime.enabled) return false;
     if (job.targetCheckConversation && !conversationAllowed(this.config, runtime, job.targetCheckConversation)) return false;
-    const cooldown = effectiveCooldownMs(this.config, runtime);
+    const cooldown = effectiveCooldownForConversation(this.config, runtime, job.conversation);
     const cooldownKey = job.senderUid !== undefined ? `${job.conversation}:${job.senderUid}` : job.conversation;
     const last = this.lastTriggerAt.get(cooldownKey);
     if (cooldown > 0 && last !== undefined && job.createdAt - last < cooldown) {

@@ -7,6 +7,7 @@ import {
   effectiveCooldownMs,
   effectiveEffortLevels,
   effectiveModelPreset,
+  effectivePrivateChatCooldownMs,
   effectiveReasoningEffort,
   effectiveTargets,
   effectiveWakePrefixes,
@@ -122,14 +123,39 @@ export class AdminController {
         return this.handleTarget(args, runtime, sender, actor);
       }
       case "cooldown": {
-        const seconds = Number(args.trim());
-        if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86_400) {
-          return "Usage: cooldown <seconds 0-86400>";
+        const parts = args.trim().split(/\s+/).filter(Boolean);
+        if (parts.length > 2) {
+          return "Usage: cooldown [chat|private] <seconds 0-86400|default>";
         }
-        const next: RuntimeSettings = { ...runtime, cooldownMs: Math.trunc(seconds * 1000) };
+        const first = (parts[0] ?? "").toLowerCase();
+        if (first === "dm") return "DMs do not use a cooldown.";
+        const scope = parts.length > 1 ? (parts[0]?.toLowerCase() ?? "chat") : "chat";
+        const secondsText = parts.length > 1 ? (parts[1] ?? "") : (parts[0] ?? "");
+        if (scope !== "chat" && scope !== "private") {
+          return "Usage: cooldown [chat|private] <seconds 0-86400|default>";
+        }
+        const isPrivate = scope === "private";
+        const label = isPrivate ? "Private chat cooldown" : "Cooldown";
+        if (secondsText.toLowerCase() === "default") {
+          const next: RuntimeSettings = { ...runtime };
+          if (isPrivate) delete next.privateChatCooldownMs;
+          else delete next.cooldownMs;
+          saveRuntimeSettings(this.state, next, actor);
+          this.audit(sender, "cooldown", [isPrivate ? "privateChatCooldownMs" : "cooldownMs"], args);
+          return `${label} reset to default.`;
+        }
+        const seconds = Number(secondsText);
+        if (!secondsText || !Number.isFinite(seconds) || seconds < 0 || seconds > 86_400) {
+          return "Usage: cooldown [chat|private] <seconds 0-86400|default>";
+        }
+        const wholeSeconds = Math.trunc(seconds);
+        const ms = wholeSeconds * 1000;
+        const next: RuntimeSettings = isPrivate
+          ? { ...runtime, privateChatCooldownMs: ms }
+          : { ...runtime, cooldownMs: ms };
         saveRuntimeSettings(this.state, next, actor);
-        this.audit(sender, "cooldown", ["cooldownMs"], args);
-        return `Cooldown set to ${Math.trunc(seconds)}s.`;
+        this.audit(sender, "cooldown", [isPrivate ? "privateChatCooldownMs" : "cooldownMs"], args);
+        return `${label} set to ${wholeSeconds}s.`;
       }
       case "effort": {
         const rawLevel = args.trim().toLowerCase();
@@ -354,6 +380,7 @@ export function adminStatusSummary(
     effortLevels: allowedEffortChoices(config, runtime),
     targets: effectiveTargets(config, runtime),
     cooldownMs: effectiveCooldownMs(config, runtime),
+    privateChatCooldownMs: effectivePrivateChatCooldownMs(config, runtime),
     wakePrefixes: effectiveWakePrefixes(config, runtime),
     instructionSet: runtime.instruction !== undefined,
     personaSet: runtime.persona !== undefined,

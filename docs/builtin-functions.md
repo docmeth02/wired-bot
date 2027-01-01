@@ -101,7 +101,8 @@ Bot (DM):   ...
 ```
 
 DM triggers are still subject to `BOT_TARGETS` (a `dm` pattern), the global
-`enabled` runtime switch, per-user cooldown, queue limits, and write gates.
+`enabled` runtime switch, queue limits, and write gates. DMs do not use chat
+cooldowns; rapid DMs are limited by the trigger queue and write budgets.
 
 ### Board and topic entries
 
@@ -299,7 +300,8 @@ Defaults are configurable through [configuration.md](configuration.md):
 
 | Control | Default | Behavior |
 | --- | --- | --- |
-| Per-user cooldown | `BOT_USER_COOLDOWN_MS=30000` | One trigger per sender per conversation within the window unless `!bot cooldown` overrides it. Suppressed mentions are logged and ignored. |
+| Public chat cooldown | `BOT_USER_COOLDOWN_MS=30000` | One trigger per sender in the public chat (`c1`) and board/topic/news triggers within the window unless `!bot cooldown` overrides it. Suppressed mentions are logged and ignored. |
+| Private chat cooldown | `BOT_PRIVATE_CHAT_COOLDOWN_MS` (default: same as public chat) | One trigger per sender in each private group chat (`cN`) within the window unless `!bot cooldown private` overrides it. DMs have no user cooldown. |
 | Trigger queue | `BOT_QUEUE_MAX=25` | New triggers are dropped when the queue is full; a warning is logged. |
 | Trigger age | `BOT_QUEUE_MAX_AGE_MS=300000` | Queued jobs older than 5 minutes are dropped before processing. |
 | Edit budget | 27 per 60s | Shared streaming edit allowance. |

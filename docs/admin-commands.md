@@ -26,7 +26,7 @@ over deployment `.env` values.
 | [Status and on/off](#status-and-onoff) | `!bot status`, `enable`, and `disable`. |
 | [Prompt customization](#prompt-customization) | Persona and instruction settings. |
 | [Targets (conversation filtering)](#targets-conversation-filtering) | Limit where the bot answers. |
-| [Cooldown](#cooldown) | Per-user, per-conversation delay. |
+| [Cooldown](#cooldown) | Public chat and private chat delays; DMs are not cooled down. |
 | [Model presets and reasoning effort](#model-presets-and-reasoning-effort) | `!bot model` and `!bot effort`. |
 | [Wake prefixes](#wake-prefixes) | Trigger words besides `@nick`. |
 | [Immediate Wired writes](#immediate-wired-writes) | `!bot say` and `!bot news`. |
@@ -48,6 +48,8 @@ over deployment `.env` values.
 !bot target remove <pattern>
 !bot target clear
 !bot cooldown <seconds>
+!bot cooldown private <seconds>
+!bot cooldown private default
 !bot model <preset>
 !bot model default
 !bot effort <level>
@@ -102,6 +104,7 @@ DM output additionally includes:
 {
   "targets": [],
   "cooldownMs": 30000,
+  "privateChatCooldownMs": 30000,
   "wakePrefixes": ["!bot"],
   "connected": true,
   "modelPresets": ["default", "smart"],
@@ -234,19 +237,31 @@ targets in a plugin.
 
 ## Cooldown
 
-### `!bot cooldown <seconds>`
+### `!bot cooldown [chat|private] <seconds|default>`
 
-Sets the per-user, per-conversation trigger cooldown. Must be a finite number
-from `0` to `86400`; values are truncated to whole seconds.
+Sets the per-sender trigger cooldown for public chat (`chat`, the default) and
+board/topic/news triggers, or for private group chats (`private`). DMs are never
+cooled down. Must be a finite number from `0` to `86400`; values are truncated
+to whole seconds.
 
 ```text
 !bot cooldown 15
   Cooldown set to 15s.
 !bot cooldown 0
   Cooldown set to 0s.
+!bot cooldown private 20
+  Private chat cooldown set to 20s.
+!bot cooldown private default
+  Private chat cooldown reset to default.
+!bot cooldown dm 20
+  DMs do not use a cooldown.
 ```
 
-The default is `BOT_USER_COOLDOWN_MS=30000` (30 seconds). A trigger inside the
+The public chat default is `BOT_USER_COOLDOWN_MS=30000` (30 seconds). Private
+chats use `BOT_PRIVATE_CHAT_COOLDOWN_MS`, which defaults to the public chat
+value. `!bot cooldown` changes only the public chat cooldown; `!bot cooldown
+private` changes only the private chat cooldown. Use `!bot cooldown
+[chat|private] default` to remove that runtime override. A trigger inside the
 window is logged as `trigger suppressed by user cooldown` and not queued.
 
 ## Model presets and reasoning effort

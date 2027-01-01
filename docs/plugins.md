@@ -92,7 +92,7 @@ plugin aborts startup instead of being silently skipped.
 | `karma` | `alice++`, `@alice--`, `!karma [name]`, `!karma top`, `!karma reset <name>` (admin) | Passive `ctx.on("message")` handler; stores `karma.json` in `ctx.dataDir`. Ignores edits and news, rejects self-votes. |
 | `reminder` | `!remind <duration> <text>`, `!reminders`, `!remind list`, `!remind cancel <id>` | Durations such as `30m`, `2h`, `1d` (max 30 days); persists `reminders.json`, delivers to the original chat/DM/board, retries failed delivery, and clears timers via `ctx.onDispose`. |
 | `memegen` | `!meme <template> <top>;<bottom>`, `!meme help` | Fetches an image from `api.memegen.link` with timeout/size/type checks and posts it through `ctx.actions.reply(..., { pictures })`. Skips network work in `dry-run`. |
-| `tldr` | `!tldr <text>` | Summarizes supplied text through `ctx.llm` with a plugin-owned prompt and no chat history; runs in the background so the event loop is not blocked. |
+| `tldr` | `!tldr`, `!tldr <text>` | Summarizes chat since the sender's last tracked chat message, or summarizes supplied text; uses `ctx.llm` with an isolated prompt and runs in the background. |
 
 Enable or disable built-ins per deployment with `BOT_PLUGINS`, or at runtime with the admin commands described below. A matched plugin command is consumed and does not reach the LLM.
 
@@ -134,6 +134,7 @@ logged and does not stop other plugins from disposing.
 | `ctx.listPlugins()` | Returns loaded plugin metadata and commands: `{ name, version?, description?, source, builtin, commands }`. |
 | `ctx.isAdmin(sender)` | True only when `sender.admin === true` and `sender.login` is in `BOT_ADMIN_ALLOWLIST`. The `admin` flag comes from the Wired user's server account flag. |
 | `ctx.on(kind, handler)` | Registers a normalized event or raw event handler. |
+| `ctx.observe("message", handler)` | Registers a non-consuming observer for every non-command message, even when another plugin consumes it. Runs before `ctx.on("message")` handlers; return value is ignored. |
 | `ctx.onDispose(handler)` | Registers per-instance cleanup run during host shutdown (in addition to the plugin module's `dispose`). |
 | `ctx.command(name, handler, options?)` | Registers a command such as `!name` with optional `adminOnly` and `description`. |
 
@@ -183,8 +184,23 @@ Notes:
 - `news` events have no reply target; `ctx.actions.reply` throws for them. A
   plugin that wants to handle news should inspect `event.source` and use a
   suitable client/action method or return `false` to let the LLM path run.
-- Board/topic events use the history conversation `t<id>` in
-  `event.conversation`; `actions.reply` writes to that conversation.
+ - Board/topic events use the history conversation `t<id>` in
+   `event.conversation`; `actions.reply` writes to that conversation.
+
+### Observing messages without consuming
+
+```ts
+ctx.observe("message", async (event) => {
+  // Runs for every non-command message, before any consuming handlers.
+});
+```
+
+`ctx.observe("message", ...)` is for passive bookkeeping such as tracking a
+sender's last chat entry. All observers run before the normal
+`ctx.on("message", ...)` handlers, regardless of plugin load order, and their
+return values are ignored. A matched plugin command (`!name`) is consumed before
+observers run, so command invocations are not observed. Observer errors and
+timeouts are logged and do not stop later observers or message handlers.
 
 ### Other hooks
 
@@ -251,8 +267,32 @@ capability, write-gate, or client errors.
 | `editEntry(entryId, text, attributes?)` | Edits an existing entry. Consumes the shared edit budget. |
 | `deleteEntry(entryId)` | Deletes an entry. Consumes the shared write budget. |
 | `react(entryId, emoji)` | Adds a reaction (`add = true`). Consumes the reaction budget and requires change capability v2. |
-| `uploadPicture(name, data)` | Uploads a `Buffer` and returns `{ picture, type?, size, name?, width?, height?, dryRun? }`. |
-| `downloadPicture(id)` | Downloads a picture through `client.getPicture(id)` and returns `{ picture, bytes }`. |
+ | `uploadPicture(name, data)` | Uploads a `Buffer` and returns `{ picture, type?, size, name?, width?, height?, dryRun? }`. |
+ | `downloadPicture(id)` | Downloads a picture through `client.getPicture(id)` and returns `{ picture, bytes }`. |
+ | `readEntries(event, options?)` | Reads entries from `event.conversation` only (`c<n>`, `b<n>`, or `t<n>`). Accepts `{ after?, before?, limit?, signal? }` with `limit` 1-200 (default 50), returns `{ entries, more }`, and consumes the plugin entry-read budget. Returns sanitized `PluginEntry` values without raw client fields or logins. |
+
+`readEntries` returns entries shaped like:
+
+```ts
+interface PluginEntry {
+  id: string;
+  time: string;
+  nick: string;
+  text: string;
+  edited?: string;
+  deleted?: true;
+  reply?: string;
+  self: boolean;    // sent by the bot account
+  fromYou: boolean; // sent by the plugin event's sender
+}
+```
+
+Scope is deliberately bound to the triggering event's conversation; there is no
+arbitrary conversation parameter on this convenience action. DM and news events
+throw `INVALID_ARGUMENT`. Invalid ids/limits throw `INVALID_ARGUMENT`, and a
+server without the `entries` capability throws `CAPABILITY_UNAVAILABLE`. Reads
+work in `dry-run` and do not require `WIRED_ALLOW_WRITE`. Pass a background
+task's `signal` so budget waits and reads abort with the task.
 
 ### Gates, budgets, and dry-run
 
@@ -261,9 +301,12 @@ capability, write-gate, or client errors.
   `{ picture: "dry-run", size, dryRun: true }` after logging.
 - In `run`, write actions require `WIRED_ALLOW_WRITE=1` (or
   `BOT_ALLOW_WRITE=1`); otherwise they throw `WRITE_DISABLED`.
-- Chat, board, edit, delete, reaction, and picture-upload actions wait on the
-  same per-account budgets as the bot core. Under sustained load they can wait;
-  a plugin timeout aborts the wait instead of leaving an untracked send queued.
+ - Chat, board, edit, delete, reaction, and picture-upload actions wait on the
+   same per-account budgets as the bot core. Under sustained load they can wait;
+   a plugin timeout aborts the wait instead of leaving an untracked send queued.
+ - `readEntries` uses a separate plugin entry-read budget
+   (`BOT_PLUGIN_ENTRIES_BUDGET`, default `30` per window) so plugin history reads
+   do not consume the bot core's reconciliation/tool budget (`BOT_ENTRIES_BUDGET`).
  - Text is normalized with `sanitizeWiredText` before sending.
  - A message needs non-empty text or at least one picture; pictures require the
    Wired `pictures` capability; replies require change capability v2; `ME`
@@ -523,7 +566,8 @@ not sandboxed.
 | `BOT_COMMAND_PREFIX` | `!` | Prefix for plugin commands; must be non-empty without whitespace/control characters. |
 | `BOT_PLUGIN_TIMEOUT_MS` | `10000` | Timeout for setup, handlers, dispose, and plugin actions; `0` disables. |
 | `BOT_PLUGIN_LLM_MAX_CONCURRENT` | `2` | Maximum simultaneous `ctx.llm.complete()` calls per plugin (`1`-`20`). |
-| `BOT_PLUGIN_LLM_MAX_PER_MINUTE` | `12` | Maximum `ctx.llm.complete()` calls per plugin per minute (`0`-`600`, `0` disables the per-minute limit). |
+ | `BOT_PLUGIN_LLM_MAX_PER_MINUTE` | `12` | Maximum `ctx.llm.complete()` calls per plugin per minute (`0`-`600`, `0` disables the per-minute limit). |
+ | `BOT_PLUGIN_ENTRIES_BUDGET` | `30` | `ctx.actions.readEntries()` requests allowed per window across plugins (`1`-`1000`), separate from `BOT_ENTRIES_BUDGET`. |
 | `BOT_ADMIN_ALLOWLIST` | — | Comma-separated logins allowed to satisfy `adminOnly` / `ctx.isAdmin`, together with the Wired server `admin` flag. |
 
 ## Local-only plugins and Docker

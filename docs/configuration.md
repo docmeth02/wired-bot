@@ -89,6 +89,7 @@ only when intended.
 | `BOT_PLUGIN_TIMEOUT_MS` | `10000` | Timeout for setup, handlers, disposal, and plugin actions (`0`-`600000`, `0` disables timeout). |
 | `BOT_PLUGIN_LLM_MAX_CONCURRENT` | `2` | Maximum simultaneous plugin `ctx.llm.complete()` calls per plugin (`1`-`20`). |
 | `BOT_PLUGIN_LLM_MAX_PER_MINUTE` | `12` | Maximum plugin `ctx.llm.complete()` calls per plugin per minute (`0`-`600`, `0` disables the per-minute limit). |
+| `BOT_PLUGIN_ENTRIES_BUDGET` | `30` | `ctx.actions.readEntries()` requests per window across plugins (`1`-`1000`), separate from `BOT_ENTRIES_BUDGET`. |
 | `BOT_STATE_DB` | `./state.db` | SQLite path. Non-`run` modes use `:memory:`. Docker sets `/data/state.db`. The state DB is created with mode `0600` where supported. |
 | `BOT_ICON_PATH` | — | See identity section above. |
 

@@ -93,6 +93,32 @@ export interface PluginFormattedMarkdown {
   attributes: OutgoingAttribute[];
 }
 
+export interface PluginEntry {
+  id: string;
+  time: string;
+  nick: string;
+  text: string;
+  edited?: string;
+  deleted?: true;
+  reply?: string;
+  /** True when the entry was sent by the bot account. */
+  self: boolean;
+  /** True when the entry was sent by the player who triggered the read. */
+  fromYou: boolean;
+}
+
+export interface PluginReadEntriesOptions {
+  after?: string;
+  before?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+export interface PluginEntriesResult {
+  entries: PluginEntry[];
+  more: boolean;
+}
+
 /** One message supplied by a plugin. System instructions use the top-level `system` field. */
 export interface PluginLlmMessage {
   role: "user" | "assistant";
@@ -178,6 +204,9 @@ export type PluginConnectionHandler = (
 
 export type PluginRawHandler = (event: HubEvent) => void | Promise<void>;
 
+/** Non-consuming message observer. Runs before consuming handlers and its return value is ignored. */
+export type PluginMessageObserver = (event: PluginMessageEvent) => void | Promise<void>;
+
 export interface PluginActions {
   sendChat(chatId: number, text: string, options?: PluginSendOptions): Promise<PluginSendResult>;
   sendPrivate(userId: number, text: string, options?: PluginSendOptions): Promise<PluginSendResult>;
@@ -190,6 +219,12 @@ export interface PluginActions {
   react(entryId: string, emoji: string): Promise<void>;
   uploadPicture(name: string, data: Buffer): Promise<PluginAttachedPicture>;
   downloadPicture(id: string): Promise<{ picture: PictureReady; bytes: Buffer }>;
+  /**
+   * Read entries from the event's conversation only. Works for chat, board, and
+   * topic conversations; rejects DM/news, invalid options, and unavailable
+   * entries capability. Uses the plugin entry-read budget.
+   */
+  readEntries(event: PluginMessageEvent, options?: PluginReadEntriesOptions): Promise<PluginEntriesResult>;
 }
 
 export interface PluginContext {
@@ -210,6 +245,8 @@ export interface PluginContext {
   listCommands(): PluginCommandInfo[];
   listPlugins(): PluginSummary[];
   on(kind: "message", handler: PluginMessageHandler): void;
+  /** Observe non-command messages even when another plugin consumes them. Return value is ignored. */
+  observe(kind: "message", handler: PluginMessageObserver): void;
   on(kind: "entryRemoved", handler: PluginEntryRemovedHandler): void;
   on(kind: "connection", handler: PluginConnectionHandler): void;
   on(kind: "raw", handler: PluginRawHandler): void;

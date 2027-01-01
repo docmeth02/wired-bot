@@ -20,6 +20,7 @@ import type {
   PluginEntryRemovedHandler,
   PluginMessageEvent,
   PluginMessageHandler,
+  PluginMessageObserver,
   PluginMode,
   PluginRawHandler,
   PluginSummary,
@@ -98,6 +99,7 @@ interface LoadedPlugin {
   actions: PluginActions;
   llm: PluginLlmHandle;
   messageHandlers: PluginMessageHandler[];
+  messageObservers: PluginMessageObserver[];
   entryRemovedHandlers: PluginEntryRemovedHandler[];
   connectionHandlers: PluginConnectionHandler[];
   rawHandlers: PluginRawHandler[];
@@ -393,6 +395,7 @@ export class PluginHost {
           }),
           llm,
           messageHandlers: [],
+          messageObservers: [],
           entryRemovedHandlers: [],
           connectionHandlers: [],
           rawHandlers: [],
@@ -478,6 +481,17 @@ export class PluginHost {
           ...(commandOptions?.description !== undefined ? { description: commandOptions.description } : {}),
         });
       },
+      observe: ((kind: string, handler: unknown) => {
+        if (this.disposed) throw new WiredError("PLUGIN_DISPOSED", `Plugin ${loaded.name} registered an observer after dispose`);
+        if (typeof handler !== "function") {
+          throw new WiredError("CONFIG_ERROR", `Plugin ${loaded.name} passed a non-function ${kind} observer`);
+        }
+        if (kind === "message") {
+          loaded.messageObservers.push(handler as PluginMessageObserver);
+        } else {
+          throw new WiredError("CONFIG_ERROR", `Plugin ${loaded.name} registered unknown observe kind: ${kind}`);
+        }
+      }) as PluginContext["observe"],
     };
     return context;
   }
@@ -574,6 +588,11 @@ export class PluginHost {
         }
         // A matched command is always consumed so it never falls through to the LLM.
         return true;
+      }
+    }
+    for (const plugin of this.plugins) {
+      for (const observer of plugin.messageObservers) {
+        await this.runHandler(plugin.name, "observe:message", () => observer(event));
       }
     }
     for (const plugin of this.plugins) {

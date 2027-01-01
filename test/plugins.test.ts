@@ -73,12 +73,38 @@ class FakePluginClient {
     return { board: { id, name: "edited" } };
   }
 
-  async entries(conversation: string, options?: { limit?: number; sort?: string }): Promise<{ conversation: string; entries: Array<{ id: string; text: string }>; more: boolean }> {
+  async entries(
+    conversation: string,
+    options?: { after?: string; before?: string; limit?: number; sort?: string },
+  ): Promise<{
+    conversation: string;
+    entries: Array<{
+      id: string;
+      text: string;
+      time?: string;
+      nick?: string;
+      login?: string;
+      edited?: string;
+      deleted?: boolean;
+      reply?: string;
+    }>;
+    more: boolean;
+  }> {
     this.calls.push({ op: "entries", conversation, options });
-    return { conversation, entries: this.boardEntries, more: false };
+    return { conversation, entries: this.boardEntries, more: this.entriesMore };
   }
 
-  boardEntries: Array<{ id: string; text: string }> = [];
+  entriesMore = false;
+  boardEntries: Array<{
+    id: string;
+    text: string;
+    time?: string;
+    nick?: string;
+    login?: string;
+    edited?: string;
+    deleted?: boolean;
+    reply?: string;
+  }> = [];
 
   async attachPicture(name: string, data: Buffer): Promise<{ picture: string; type: string; size: number; name: string }> {
     this.calls.push({ op: "attachPicture", name, bytes: data.length });
@@ -793,14 +819,121 @@ describe("plugin board actions and formatting", () => {
   });
 });
 
+ describe("plugin observers and entry reads", () => {
+  test("observers run for non-command messages even when an earlier plugin consumes them", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(
+      path.join(pluginsDir, "consumer.ts"),
+      `export default {
+        name: "consumer",
+        setup(ctx) {
+          ctx.on("message", async () => true);
+        },
+      };`,
+    );
+    writeFileSync(
+      path.join(pluginsDir, "observer.ts"),
+      `export default {
+        name: "observer",
+        setup(ctx) {
+          ctx.observe("message", async (event) => {
+            if (event.chatId !== undefined) {
+              await ctx.actions.sendChat(event.chatId, "observed: " + event.text);
+            }
+          });
+        },
+      };`,
+    );
+    const client = new FakePluginClient();
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "consumer,observer,help", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+    );
+    try {
+      await host.load();
+      expect(await host.dispatchMessage(chatEvent("hello"))).toBe(true);
+      expect(client.calls.some((call) => call.op === "sendChat" && call.text === "observed: hello")).toBe(true);
+
+      expect(await host.dispatchMessage(chatEvent("!help"))).toBe(true);
+      expect(client.calls.filter((call) => call.op === "sendChat" && String(call.text).startsWith("observed:")).length).toBe(1);
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("readEntries is scoped to the event conversation, sanitized, and validates options", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugin-data-"));
+    const pluginsDir = mkdtempSync(path.join(tmpdir(), "wired-bot-plugins-"));
+    writeFileSync(
+      path.join(pluginsDir, "reader.ts"),
+      `export default {
+        name: "reader",
+        setup(ctx) {
+          ctx.command("read", async (_inv, event) => {
+            const page = await ctx.actions.readEntries(event, { after: "10", limit: 2 });
+            await ctx.actions.reply(event, JSON.stringify(page));
+          });
+          ctx.command("badread", async (_inv, event) => {
+            try {
+              await ctx.actions.readEntries(event, { limit: 0 });
+            } catch (error) {
+              await ctx.actions.reply(event, String(error && error.code));
+            }
+          });
+        },
+      };`,
+    );
+    const client = new FakePluginClient();
+    const { host } = makeHost(
+      { BOT_DATA_DIR: dir, BOT_PLUGINS: "reader", BOT_PLUGINS_DIR: pluginsDir },
+      client,
+    );
+    try {
+      await host.load();
+      client.boardEntries = [
+        { id: "11", time: "t11", nick: "Other", login: "other", text: "hello" },
+        { id: "12", time: "t12", nick: "Bot", login: "bot", text: "bot reply" },
+        { id: "13", time: "t13", nick: "User", login: "user", text: "mine", edited: "t14" },
+      ];
+      client.entriesMore = true;
+      expect(await host.dispatchMessage(chatEvent("!read", { entryId: "14" }))).toBe(true);
+      expect(client.calls.find((call) => call.op === "entries")).toMatchObject({
+        conversation: "c1",
+        options: { after: "10", limit: 2 },
+      });
+      const reply = client.calls.find((call) => call.op === "sendChat");
+      const page = JSON.parse(String(reply?.text));
+      expect(page.more).toBe(true);
+      expect(page.entries).toEqual([
+        { id: "11", time: "t11", nick: "Other", text: "hello", self: false, fromYou: false },
+        { id: "12", time: "t12", nick: "Bot", text: "bot reply", self: true, fromYou: false },
+        { id: "13", time: "t13", nick: "User", text: "mine", edited: "t14", self: false, fromYou: true },
+      ]);
+      expect(JSON.stringify(page.entries)).not.toContain("login");
+
+      expect(await host.dispatchMessage(chatEvent("!badread", { entryId: "15" }))).toBe(true);
+      expect(client.calls.at(-1)?.text).toBe("INVALID_ARGUMENT");
+    } finally {
+      await host.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(pluginsDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("plugin config", () => {
   test("defaults to echo and parses plugin settings", () => {
     const config = makeConfig({});
     expect(config.plugins.enabled).toEqual([]);
+    expect(config.plugins.entriesBudget).toBe(30);
     const defaultConfig = makeConfig({ BOT_PLUGINS: undefined as unknown as string });
     expect(defaultConfig.plugins.enabled).toEqual(["echo"]);
     expect(defaultConfig.plugins.commandPrefix).toBe("!");
     expect(defaultConfig.dataDir).toContain("data");
+    expect(makeConfig({ BOT_PLUGIN_ENTRIES_BUDGET: "7" }).plugins.entriesBudget).toBe(7);
 
     expect(() => makeConfig({ BOT_PLUGINS: "../bad" })).toThrow();
     expect(() => makeConfig({ BOT_COMMAND_PREFIX: "" })).toThrow();

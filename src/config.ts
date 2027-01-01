@@ -33,6 +33,7 @@ export interface BotConfig {
     commandPrefix: string;
     llmMaxConcurrent: number;
     llmMaxPerMinute: number;
+    entriesBudget: number;
   };
   streaming: {
     cadenceMs: number;
@@ -393,6 +394,7 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
   const pluginTimeoutMs = parseInteger(env, "BOT_PLUGIN_TIMEOUT_MS", 10_000, 0, 600_000);
   const pluginLlmMaxConcurrent = parseInteger(env, "BOT_PLUGIN_LLM_MAX_CONCURRENT", 2, 1, 20);
   const pluginLlmMaxPerMinute = parseInteger(env, "BOT_PLUGIN_LLM_MAX_PER_MINUTE", 12, 0, 600);
+  const pluginEntriesBudget = parseInteger(env, "BOT_PLUGIN_ENTRIES_BUDGET", 30, 1, 1000);
   const defaultPreset = (env.BOT_LLM_DEFAULT_PRESET?.trim() || "default").toLowerCase();
   const envEffortLevels = env.BOT_LLM_EFFORT_LEVELS === undefined
     ? undefined
@@ -467,6 +469,7 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env, options: Loa
       commandPrefix: commandPrefixRaw,
       llmMaxConcurrent: pluginLlmMaxConcurrent,
       llmMaxPerMinute: pluginLlmMaxPerMinute,
+      entriesBudget: pluginEntriesBudget,
     },
     streaming: {
       cadenceMs: parseInteger(env, "BOT_STREAM_CADENCE_MS", 2400, 0, 3_600_000),

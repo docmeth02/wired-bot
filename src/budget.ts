@@ -85,6 +85,7 @@ function sleepWithSignal(clock: Clock, ms: number, signal?: AbortSignal): Promis
 export interface BotBudgets {
   edit: WindowBudget;
   entries: WindowBudget;
+  pluginEntries: WindowBudget;
   write: WindowBudget;
   reaction: WindowBudget;
 }
@@ -93,6 +94,7 @@ export function createBudgets(config: BotConfig, clock: Clock = systemClock): Bo
   return {
     edit: new WindowBudget(config.streaming.editBudget, config.streaming.windowMs, clock),
     entries: new WindowBudget(config.streaming.entriesBudget, config.streaming.windowMs, clock),
+    pluginEntries: new WindowBudget(config.plugins.entriesBudget, config.streaming.windowMs, clock),
     write: new WindowBudget(config.streaming.writeBudget, config.streaming.windowMs, clock),
     reaction: new WindowBudget(config.streaming.reactionBudget, config.streaming.windowMs, clock),
   };

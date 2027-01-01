@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HubEvent, OutgoingAttribute, WiredClient } from "@wired/client";
@@ -366,8 +366,29 @@ describe("plugin LLM interface", () => {
   });
 });
 
+ interface FakeEntry {
+  id: string;
+  time: string;
+  nick: string;
+  text: string;
+  login: string;
+  edited?: string;
+  deleted?: boolean;
+  reply?: string;
+}
+
+interface FakeEntriesOptions {
+  after?: string;
+  before?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
 class FakePluginClient {
   calls: Array<Record<string, unknown>> = [];
+  entriesCalls: Array<{ conversation: string; options?: FakeEntriesOptions }> = [];
+  entriesResult: FakeEntry[] = [];
+  entriesMore = false;
   private waiters: Array<{ count: number; resolve: () => void }> = [];
 
   waitForCalls(count: number): Promise<void> {
@@ -394,9 +415,17 @@ class FakePluginClient {
     this.notifyCalls();
     return { accepted: true, id: "sent-1" };
   }
+
+  async entries(
+    conversation: string,
+    options?: FakeEntriesOptions,
+  ): Promise<{ conversation: string; entries: FakeEntry[]; more: boolean }> {
+    this.entriesCalls.push({ conversation, ...(options !== undefined ? { options } : {}) });
+    return { conversation, entries: this.entriesResult, more: this.entriesMore };
+  }
 }
 
-function chatEvent(text: string): PluginMessageEvent {
+function chatEvent(text: string, extra: Partial<PluginMessageEvent> = {}): PluginMessageEvent {
   const raw: HubEvent = {
     seq: 1,
     at: "2027-01-01T00:00:00.000Z",
@@ -418,6 +447,7 @@ function chatEvent(text: string): PluginMessageEvent {
     time: "t1",
     pictures: [],
     raw,
+    ...extra,
   };
 }
 
@@ -519,7 +549,7 @@ describe("built-in tldr plugin", () => {
     }
   });
 
-  test("reports safe model failures, enforces sender cooldown, and shows usage", async () => {
+  test("reports safe model failures and enforces sender cooldown", async () => {
     const backend = new FakeBackend();
     backend.handler = async () => {
       throw new LlmError("provider secret failure", "busy");
@@ -527,26 +557,114 @@ describe("built-in tldr plugin", () => {
     const { host, client, dataDir } = makeHost(backend, "run");
     try {
       await host.load();
-      expect(await host.dispatchMessage(chatEvent("!tldr"))).toBe(true);
-      await client.waitForCalls(1);
-      expect(client.calls[0]!.text).toContain("Usage: !tldr <text>");
-
       expect(await host.dispatchMessage(chatEvent("!tldr first"))).toBe(true);
       await backend.waitForCalls(1);
-      await client.waitForCalls(2);
-      expect(client.calls[1]!.text).toContain("The summarizer is busy");
-      expect(String(client.calls[1]!.text)).not.toContain("provider secret failure");
+      await client.waitForCalls(1);
+      expect(client.calls[0]!.text).toContain("The summarizer is busy");
+      expect(String(client.calls[0]!.text)).not.toContain("provider secret failure");
 
       backend.handler = async () => "Second summary okay";
       expect(await host.dispatchMessage(chatEvent("!tldr second"))).toBe(true);
       await backend.waitForCalls(2);
-      await client.waitForCalls(3);
-      expect(client.calls[2]!.text).toContain("TL;DR:\nSecond summary okay");
+      await client.waitForCalls(2);
+      expect(client.calls[1]!.text).toContain("TL;DR:\nSecond summary okay");
 
       expect(await host.dispatchMessage(chatEvent("!tldr third"))).toBe(true);
-      await client.waitForCalls(4);
-      expect(client.calls[3]!.text).toContain("limited to one every 30 seconds");
+      await client.waitForCalls(3);
+      expect(client.calls[2]!.text).toContain("limited to one every 30 seconds");
       expect(backend.calls).toHaveLength(2);
+    } finally {
+      await host.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("summarizes chat since the sender's last tracked message", async () => {
+    const backend = new FakeBackend();
+    backend.handler = async () => "Chat summary";
+    const { host, client, dataDir } = makeHost(backend, "run");
+    try {
+      await host.load();
+      client.entriesResult = [
+        { id: "10", time: "2027-01-01T00:00:00.000Z", nick: "User", text: "I am here", login: "user" },
+        { id: "11", time: "2027-01-01T00:00:01.000Z", nick: "Other", text: "hello from other", login: "other" },
+        { id: "12", time: "2027-01-01T00:00:02.000Z", nick: "User", text: "!tldr", login: "user" },
+        { id: "13", time: "2027-01-01T00:00:03.000Z", nick: "Other", text: "after the command", login: "other" },
+      ];
+      expect(await host.dispatchMessage(chatEvent("I am here", { entryId: "10" }))).toBe(false);
+      const stateFile = path.join(dataDir, "plugins", "tldr", "tldr-state.json");
+      expect(JSON.parse(readFileSync(stateFile, "utf8")).markers["c1:uid:5"]).toBe("10");
+
+      expect(await host.dispatchMessage(chatEvent("!tldr", { entryId: "12" }))).toBe(true);
+      await backend.waitForCalls(1);
+      await client.waitForCalls(1);
+      await Bun.sleep(0);
+      expect(client.entriesCalls[0]?.conversation).toBe("c1");
+      expect(client.entriesCalls[0]?.options).toMatchObject({ after: "10", limit: 100 });
+      const prompt = backend.calls[0]!.request.messages[1]!.content;
+      expect(prompt).toContain("hello from other");
+      expect(prompt).not.toContain("!tldr");
+      expect(prompt).not.toContain("after the command");
+      expect(client.calls[0]!.text).toContain("TL;DR:\nChat summary");
+      expect(client.calls[0]!.attributes).toContainEqual(["reply", "12"]);
+      expect(JSON.parse(readFileSync(stateFile, "utf8")).markers["c1:uid:5"]).toBe("12");
+    } finally {
+      await host.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("no tracked marker falls back to recent chat with a note", async () => {
+    const backend = new FakeBackend();
+    backend.handler = async () => "Recent summary";
+    const { host, client, dataDir } = makeHost(backend, "run");
+    try {
+      await host.load();
+      client.entriesResult = [
+        { id: "11", time: "2027-01-01T00:00:01.000Z", nick: "Other", text: "recent message", login: "other" },
+        { id: "12", time: "2027-01-01T00:00:02.000Z", nick: "User", text: "!tldr", login: "user" },
+      ];
+      expect(await host.dispatchMessage(chatEvent("!tldr", { entryId: "12" }))).toBe(true);
+      await backend.waitForCalls(1);
+      await client.waitForCalls(1);
+      await Bun.sleep(0);
+      const prompt = backend.calls[0]!.request.messages[1]!.content;
+      expect(prompt).toContain("recent message");
+      expect(prompt).not.toContain("!tldr");
+      const reply = String(client.calls[0]!.text);
+      expect(reply).toContain("couldn't find your last chat message");
+      expect(reply).toContain("TL;DR:");
+      expect(reply).toContain("Recent summary");
+      expect(JSON.parse(readFileSync(path.join(dataDir, "plugins", "tldr", "tldr-state.json"), "utf8")).markers["c1:uid:5"]).toBe("12");
+    } finally {
+      await host.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("no tracked marker scans recent entries for the sender's previous message", async () => {
+    const backend = new FakeBackend();
+    backend.handler = async () => "Found previous user";
+    const { host, client, dataDir } = makeHost(backend, "run");
+    try {
+      await host.load();
+      client.entriesResult = [
+        { id: "10", time: "2027-01-01T00:00:00.000Z", nick: "User", text: "my previous message", login: "user" },
+        { id: "11", time: "2027-01-01T00:00:01.000Z", nick: "Other", text: "message after me", login: "other" },
+        { id: "12", time: "2027-01-01T00:00:02.000Z", nick: "User", text: "!tldr", login: "user" },
+      ];
+      expect(await host.dispatchMessage(chatEvent("!tldr", { entryId: "12" }))).toBe(true);
+      await backend.waitForCalls(1);
+      await client.waitForCalls(1);
+      await Bun.sleep(0);
+      const prompt = backend.calls[0]!.request.messages[1]!.content;
+      expect(prompt).toContain("message after me");
+      expect(prompt).not.toContain("my previous message");
+      expect(prompt).not.toContain("!tldr");
+      const reply = String(client.calls[0]!.text);
+      expect(reply).not.toContain("couldn't find your last chat message");
+      expect(reply).toContain("TL;DR:");
+      expect(JSON.parse(readFileSync(path.join(dataDir, "plugins", "tldr", "tldr-state.json"), "utf8")).markers["c1:uid:5"]).toBe("12");
     } finally {
       await host.dispose();
       rmSync(dataDir, { recursive: true, force: true });

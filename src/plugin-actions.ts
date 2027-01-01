@@ -8,8 +8,11 @@ import type {
   PluginAttachedPicture,
   PluginBoardCreateResult,
   PluginBoardEditResult,
+  PluginEntriesResult,
+  PluginEntry,
   PluginMessageEvent,
   PluginMode,
+  PluginReadEntriesOptions,
   PluginSendOptions,
   PluginSendResult,
 } from "./plugin.ts";
@@ -75,11 +78,55 @@ export function currentPluginSignal(): AbortSignal | undefined {
   return actionSignal.getStore();
 }
 
-function assertActive(): void {
-  const signal = currentPluginSignal();
+function assertActive(signal: AbortSignal | undefined = currentPluginSignal()): void {
   if (!signal?.aborted) return;
   if (signal.reason instanceof Error) throw signal.reason;
   throw new WiredError("PLUGIN_TIMEOUT", "Plugin action aborted");
+}
+
+function validateReadEntriesOptions(options: PluginReadEntriesOptions | undefined): {
+  after?: string;
+  before?: string;
+  limit: number;
+  signal?: AbortSignal;
+} {
+  const after = options?.after;
+  const before = options?.before;
+  const limit = options?.limit ?? 50;
+  if (after !== undefined && !/^(?:0|[1-9]\d{0,18})$/.test(after)) {
+    throw new WiredError("INVALID_ARGUMENT", "after must be 0 or a decimal entry id");
+  }
+  if (before !== undefined && !/^[1-9]\d{0,18}$/.test(before)) {
+    throw new WiredError("INVALID_ARGUMENT", "before must be a decimal entry id");
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new WiredError("INVALID_ARGUMENT", "limit must be an integer between 1 and 200");
+  }
+  return {
+    ...(after !== undefined ? { after } : {}),
+    ...(before !== undefined ? { before } : {}),
+    limit,
+    ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+  };
+}
+
+function sanitizePluginEntry(
+  entry: { id: string; time: string; nick: string; text: string; login: string; edited?: string; deleted?: boolean; reply?: string },
+  senderLogin: string | undefined,
+  botLogin: string,
+): PluginEntry {
+  const login = entry.login.toLowerCase();
+  return {
+    id: entry.id,
+    time: entry.time,
+    nick: entry.nick,
+    text: entry.text,
+    ...(entry.edited !== undefined ? { edited: entry.edited } : {}),
+    ...(entry.deleted ? { deleted: true } : {}),
+    ...(entry.reply !== undefined ? { reply: entry.reply } : {}),
+    self: login === botLogin,
+    fromYou: senderLogin !== undefined && login === senderLogin,
+  };
 }
 
 function hasTextOrPictures(text: string, pictureCount: number): void {
@@ -368,6 +415,32 @@ export function createPluginActions(options: PluginActionsOptions): PluginAction
     async downloadPicture(id) {
       assertActive();
       return client.getPicture(id);
+    },
+    async readEntries(event: PluginMessageEvent, options?: PluginReadEntriesOptions): Promise<PluginEntriesResult> {
+      const conversation = event.conversation;
+      if (!/^(?:c|b|t)\d+$/.test(conversation)) {
+        throw new WiredError("INVALID_ARGUMENT", "Entry reads are only available for chat, board, or topic conversations");
+      }
+      const validated = validateReadEntriesOptions(options);
+      const signal = validated.signal ?? currentPluginSignal();
+      assertActive(signal);
+      if (!client.hasCapability("entries")) {
+        throw new WiredError("CAPABILITY_UNAVAILABLE", "Entries need the Wired entries capability");
+      }
+      await budgets.pluginEntries.acquire(signal);
+      assertActive(signal);
+      const page = await client.entries(conversation, {
+        ...(validated.after !== undefined ? { after: validated.after } : {}),
+        ...(validated.before !== undefined ? { before: validated.before } : {}),
+        limit: validated.limit,
+      });
+      assertActive(signal);
+      const botLogin = config.wired.username.toLowerCase();
+      const senderLogin = event.sender.login?.toLowerCase();
+      return {
+        entries: page.entries.map((entry) => sanitizePluginEntry(entry, senderLogin, botLogin)),
+        more: page.more,
+      };
     },
   };
 }

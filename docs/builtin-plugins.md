@@ -12,7 +12,7 @@ This page shows how to use the seven plugins that come with wired-bot. You can p
 | [`karma`](#karma) | Give or remove points with `name++` / `name--`. |
 | [`reminder`](#reminder) | Set, list, and cancel reminders. |
 | [`memegen`](#memegen) | Create and post a meme with `!meme`. |
-| [`tldr`](#tldr) | Summarize text with the bot's configured LLM. |
+| [`tldr`](#tldr) | Summarize text or chat since your last message with the bot's configured LLM. |
 | [Enabling the built-ins](#enabling-the-built-ins) | Choose which plugins load and manage them from chat. |
 
 All plugin commands are case-insensitive and are consumed before the LLM
@@ -330,16 +330,17 @@ Bot: Invalid meme request: Template must contain only letters, digits, underscor
 
 ## `tldr`
 
-Summarizes supplied text using the bot's configured LLM through the isolated
-plugin interface (`ctx.llm`). It is not a conversation: the request includes no
-chat history, bot system prompt, tools, or prompt cache key. The plugin supplies
-its own system prompt and runs the model call in the background so the bot event
-loop is not blocked.
+Summarizes supplied text or the chat since your last message using the bot's
+configured LLM through the isolated plugin interface (`ctx.llm`). It is not a
+conversation: the request includes no bot chat history, system prompt, tools, or
+prompt cache key. The model call runs in the background so the bot event loop is
+not blocked.
 
 ### Usage
 
 ```text
 !tldr <text>
+!tldr
 ```
 
 Examples:
@@ -351,34 +352,63 @@ Bot: TL;DR:
      - The new version is live.
 
 !tldr
-Bot: Usage: !tldr <text>
-     Summarizes text using the bot's configured LLM (no chat history or tools).
+Bot: TL;DR:
+     - Alice asked when the release ships.
+     - Bob said the build is ready and the website update follows today.
+
+!tldr
+Bot: I couldn't find your last chat message, so this summarizes recent chat.
+     TL;DR:
+     - ...
 ```
 
+- `!tldr <text>` summarizes the supplied text.
+- `!tldr` in a public or private **chat** (`c<n>`) summarizes messages from that
+  sender's last tracked chat message up to the command, using `ctx.llm` and
+  `ctx.actions.readEntries`.
+- The plugin passively tracks each sender's latest chat entry per conversation
+  in `<ctx.dataDir>/tldr-state.json` (Docker:
+  `/data/plugins/tldr/tldr-state.json`) using `ctx.observe("message")`.
+  Ordinary chat updates the marker; commands themselves do not. After a
+  successful chat summary, the marker advances to the summarizing command so
+  the next `!tldr` covers newer messages; empty or failed summaries leave it
+  unchanged. If no marker exists yet, it scans up to 100 recent entries for the
+  sender's previous message; if none is found, it summarizes up to the last 20
+  entries with a note.
+- Context summaries read at most 3 pages / 200 messages and cap the transcript
+  at 12 KiB. Current command entries, the bot's own entries, deleted entries,
+  and entries after the triggering command are excluded. If the transcript is
+  truncated, the reply says `TL;DR (latest messages):`.
+- Context summaries are available in chat conversations (`c<n>`). Other sources
+  with no explicit text return a usage line; `!tldr <text>` still works wherever
+  a reply is possible.
+- Context summaries require Wired entry ids on chat messages (standard Wired 1.2
+  chat events provide them).
 - The reply starts with `TL;DR:` followed by the model's summary, formatted
   through `ctx.formatMarkdown`.
 - It uses the bot's current effective preset and effort (`!bot model` and
   `!bot effort`), caps output at 512 tokens, and sends no tools or history.
-- Empty or whitespace-only input shows usage.
-- Input is limited by the plugin LLM request cap (64 KiB UTF-8 including the
-  prompt framing). Longer input receives a short "text is too long or invalid"
-  reply.
+- Explicit text is limited by the plugin LLM request cap (64 KiB UTF-8 including
+  the prompt framing). Longer text receives a short "text is too long or
+  invalid" reply.
 - In `dry-run`, no model request is sent. It logs
   `dry-run would call plugin LLM` and replies
-  `Dry-run: would summarize <n> bytes with the configured LLM.` (the reply is
-  itself suppressed by the dry-run write gate).
+  `Dry-run: would summarize <n> bytes with the configured LLM.` or
+  `Dry-run: would summarize chat history since your last message with the configured LLM.`
+  (the reply is itself suppressed by the dry-run write gate).
 - A model timeout, busy/rate limit, empty response, or configuration error is
   reported with a short user-facing message; the plugin logs only the safe error
   kind, and the bot logs metadata without text content.
 - A sender is limited to one summary per conversation every 30 seconds; a
   too-soon call replies with the remaining wait time.
 - Replies require `WIRED_ALLOW_WRITE=1` in `run` mode. The plugin stores no
-  state or files.
+  message bodies; only per-sender marker entry IDs are persisted.
 
 The plugin calls `ctx.llm.complete()` with an `AbortController` tracked in
 `ctx.onDispose`, so plugin shutdown cancels an in-flight summary. See
 [Writing plugins](plugins.md#llm-interface) for the full LLM interface,
-limits, errors, and background-work guidance.
+limits, errors, and background-work guidance. Context reads use
+`BOT_PLUGIN_ENTRIES_BUDGET` (default 30 per window).
 
 ## Enabling the built-ins
 

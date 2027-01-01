@@ -1,9 +1,21 @@
-# Built-in bot functions
+# How the bot behaves
 
-This page describes what wired-bot does without any plugins: which messages it
-answers, how replies are delivered, how context and tools work, and which
-limits protect the Wired account. Plugin commands and events are documented in
-[built-in-plugins.md](builtin-plugins.md) and [plugins.md](plugins.md).
+This page shows what the bot does on its own, without plugins: when it answers, how it delivers a reply, and what it can remember. It is for people who run or use the bot. Plugins are covered in [Plugins that come with the bot](builtin-plugins.md) and [Writing plugins](plugins.md).
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [Conversations and message sources](#conversations-and-message-sources) | Where the bot keeps state and which kinds of messages it handles. |
+| [Trigger rules](#trigger-rules) | Mentions, wake prefixes, replies, direct messages, boards, news, and edits. |
+| [Reply delivery and streaming](#reply-delivery-and-streaming) | How answers appear, how streaming works, and what happens on failure. |
+| [Context and conversation history](#context-and-conversation-history) | What the model sees and how much history is kept. |
+| [Read-only LLM tools](#read-only-llm-tools) | What the model can look up on Wired. |
+| [Queues, cooldowns, and budgets](#queues-cooldowns-and-budgets) | Limits that protect the bot account and keep replies manageable. |
+| [Private chat auto-join](#private-chat-auto-join) | How the bot handles invitations to private chats. |
+| [Write gates and modes](#write-gates-and-modes) | When the bot is allowed to write and what each mode does. |
+| [Safety and privacy behavior](#safety-and-privacy-behavior) | What is logged, what is sent, and what is not exposed. |
+| [Quick end-to-end examples](#quick-end-to-end-examples) | Complete examples in public chat, boards, and news. |
 
 ## Conversations and message sources
 

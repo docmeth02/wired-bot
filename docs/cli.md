@@ -1,4 +1,16 @@
-# CLI and modes
+# Running the bot from the command line
+
+This page shows how to start wired-bot in each mode, both with Bun and inside Docker, and what its exit codes mean. If you are setting up the bot for the first time, start with [First steps with the bot](first-steps.md).
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [Usage](#usage) | Command line syntax and options. |
+| [Modes](#modes) | What `observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, and `plugins` do. |
+| [Docker CLI examples](#docker-cli-examples) | Commands to run inside a container. |
+| [Logs and exit status](#logs-and-exit-status) | What logs contain and what exit codes mean. |
+| [Typical local workflow](#typical-local-workflow) | A sequence from first start to running the bot. |
 
 The bot is started with Bun:
 

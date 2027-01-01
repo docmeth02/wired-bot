@@ -1,20 +1,19 @@
 # wired-bot documentation
 
-Detailed operator and user documentation for wired-bot. The repository
-[README](../README.md) is a short overview and quick start; use these pages for
-full behavior, examples, and configuration.
+This page helps you find the full wired-bot documentation in the repository. The project website has its own overview of all guides; this page stays for people reading the repository.
 
 ## Guides
 
-| Document | What it covers |
+| Document | What you find there |
 | --- | --- |
-| [Built-in functions](builtin-functions.md) | Message sources, trigger rules, replies and streaming, context/history, read-only tools, reactions, auto-join, cooldowns, budgets, safety, and state. |
+| [First steps with the bot](first-steps.md) | Set up the bot on a Wired Classic Server with Docker, try it safely, and send the first messages. |
+| [How the bot behaves](builtin-functions.md) | Message sources, triggers, replies and streaming, context/history, read-only tools, reactions, auto-join, cooldowns, budgets, safety, and state. |
 | [Admin commands](admin-commands.md) | Every `!bot` command with syntax, examples, responses, permissions, persistence, and audit behavior. |
-| [Built-in plugins](builtin-plugins.md) | Full usage and examples for `echo`, `help`, `dice`, `karma`, `reminder`, and `memegen`. |
-| [Plugins](plugins.md) | Plugin module API, events, actions, pictures, management, external/local plugin loading, and tests. |
+| [Plugins that come with the bot](builtin-plugins.md) | How to use the six bundled plugins and their commands. |
+| [Writing plugins](plugins.md) | Plugin API, events, actions, pictures, management, external/local plugin loading, and tests. |
 | [Configuration](configuration.md) | Every environment variable, defaults, LLM presets/reasoning effort/prompt caching, TLS settings, and example configs. |
-| [CLI](cli.md) | CLI modes (`observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, `plugins`), options, and troubleshooting. |
-| [Deployment](deployment.md) | Docker/Compose first install, TLS pin bootstrap, volumes, local builds, avatars, and plugin persistence. |
+| [Running the bot from the command line](cli.md) | CLI modes (`observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, `plugins`), options, and troubleshooting. |
+| [Running the bot with Docker](deployment.md) | Published image, updates, volumes and backups, local builds, avatars, plugins, and troubleshooting. |
 
 ## Quick examples
 
@@ -38,6 +37,15 @@ with the Wired `admin` flag:
 !bot target add c1
 !bot plugins info dice
 ```
+
+## For developers
+
+GitHub Actions runs on every push and pull request:
+
+1. typecheck and test (`bun install --frozen-lockfile`, `bun run typecheck`, `bun test`), and
+2. a multi-architecture Docker build/push (`linux/amd64`, `linux/arm64`).
+
+Pushes to `main`, version tags, and manual workflow runs publish to GHCR; pull requests build the image without pushing.
 
 ## Related files
 

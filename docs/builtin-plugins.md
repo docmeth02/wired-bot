@@ -1,9 +1,18 @@
-# Built-in plugins
+# Plugins that come with the bot
 
-The repository ships six built-in plugins. They are loaded only when listed in
-`BOT_PLUGINS` (the config fallback is `echo`; `.env.example` enables all six).
-External plugins in `BOT_PLUGINS_DIR` override a built-in with the same name.
-See [plugins.md](plugins.md) for plugin authoring and management.
+This page shows how to use the six plugins that come with wired-bot. You can paste the examples into chat, direct messages, or boards; each section explains the commands and what they store. If you write plugins yourself, see [Writing plugins](plugins.md).
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [`echo`](#echo) | Repeat text with `!echo`. |
+| [`help`](#help) | List commands and show help for one command or plugin. |
+| [`dice`](#dice) | Roll dice with `!roll` and calculate with `!calc`. |
+| [`karma`](#karma) | Give or remove points with `name++` / `name--`. |
+| [`reminder`](#reminder) | Set, list, and cancel reminders. |
+| [`memegen`](#memegen) | Create and post a meme with `!meme`. |
+| [Enabling the built-ins](#enabling-the-built-ins) | Choose which plugins load and manage them from chat. |
 
 All plugin commands are case-insensitive and are consumed before the LLM
 trigger. They work in public chat, private chats, DMs, and board/topic entries

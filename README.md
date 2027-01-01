@@ -23,6 +23,10 @@ Wired writes are **off by default**. Set `WIRED_ALLOW_WRITE=1` only when you wan
 
 ## Quick start
 
+If you run a Wired Classic Server, follow [First steps with the bot](docs/first-steps.md). It takes you from a fresh server to the bot answering in chat with Docker, including the certificate fingerprint and a dry run.
+
+For local development with Bun:
+
 ```sh
 bun install
 cp .env.example .env
@@ -46,35 +50,20 @@ bun run plugins list
 bun run plugins validate echo
 ```
 
-## Quick start with Docker
-
-```sh
-cp .env.example .env
-chmod 600 .env
-# Set WIRED_SERVER_URL to a container-reachable address, e.g.
-# WIRED_SERVER_URL=host.docker.internal:2000 (Docker Desktop / this Compose file)
-docker compose pull
-docker compose run --rm wired-bot bun run src/cli.ts fingerprint
-# Add the printed WIRED_TLS_FINGERPRINT=... line to .env.
-docker compose up -d
-docker compose logs -f wired-bot
-```
-
-Do not use `localhost` inside a container: it refers to the container itself. See [Deployment](docs/deployment.md) for TLS bootstrap, local builds, volumes, avatars, and plugin mounts.
-
 ## Documentation
 
 The README is intentionally a short overview. Full documentation lives in [`docs/`](docs/README.md):
 
 | Document | Contents |
 | --- | --- |
-| [Built-in functions](docs/builtin-functions.md) | Triggers, reply delivery, streaming, context, read-only tools, auto-join, limits, safety, and state. |
+| [First steps with the bot](docs/first-steps.md) | Docker setup, certificate fingerprint, a safe dry run, the first run, and the first admin commands. |
+| [How the bot behaves](docs/builtin-functions.md) | Triggers, reply delivery, streaming, context, read-only tools, auto-join, limits, safety, and state. |
 | [Admin commands](docs/admin-commands.md) | Every `!bot` command with syntax, examples, responses, and audit behavior. |
-| [Built-in plugins](docs/builtin-plugins.md) | Full examples and reference for `echo`, `help`, `dice`, `karma`, `reminder`, and `memegen`. |
-| [Plugins](docs/plugins.md) | Plugin API, events, actions, pictures, management, local plugins, and tests. |
+| [Plugins that come with the bot](docs/builtin-plugins.md) | How to use `echo`, `help`, `dice`, `karma`, `reminder`, and `memegen`. |
+| [Writing plugins](docs/plugins.md) | Plugin API, events, actions, pictures, management, local plugins, and tests for plugin authors. |
 | [Configuration](docs/configuration.md) | All environment variables, presets, reasoning effort, prompt caching, TLS settings, and examples. |
-| [CLI](docs/cli.md) | Modes (`observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, `plugins`), options, and troubleshooting. |
-| [Deployment](docs/deployment.md) | Docker/Compose first install, fingerprint bootstrap, volumes, local builds, avatars, and plugins. |
+| [Running the bot from the command line](docs/cli.md) | Modes (`observe`, `dry-run`, `stream-demo`, `run`, `fingerprint`, `plugins`), options, and troubleshooting. |
+| [Running the bot with Docker](docs/deployment.md) | Updates, volumes and backups, local builds, avatars, plugins, and troubleshooting. |
 
 ## Plugins
 
@@ -90,7 +79,7 @@ Admin plugin management is available in DM:
 !bot plugins reset
 ```
 
-Plugin data is stored under `<BOT_DATA_DIR>/plugins/<name>`. Local plugins and data are excluded by `.gitignore` and `.dockerignore`; see [Plugins](docs/plugins.md) and [Deployment](docs/deployment.md).
+Plugin data is stored under `<BOT_DATA_DIR>/plugins/<name>`. Local plugins and data are excluded by `.gitignore` and `.dockerignore`; see [Writing plugins](docs/plugins.md) and [Running the bot with Docker](docs/deployment.md).
 
 ## Project layout
 

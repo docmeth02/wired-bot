@@ -1,5 +1,7 @@
 # Configuration
 
+This page lists every setting for wired-bot and explains what it changes. Use it as a reference when [First steps with the bot](first-steps.md) is not enough.
+
 wired-bot reads `.env` (via Bun/its dotenv loader, unless overridden by
 `WIRED_ENV_FILE`) plus process environment variables. Environment variables
 explicitly set by the shell/container take precedence where documented.
@@ -8,6 +10,19 @@ keys.
 
 Copy [`.env.example`](../.env.example) as a starting point. The sections below
 list every supported variable, its default, and its behavior.
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [Wired connection and TLS](#wired-connection-and-tls) | Server address, login, certificate checking, and timeouts. |
+| [Bot identity and write gates](#bot-identity-and-write-gates) | Nick, status, avatar, and whether the bot may write. |
+| [Plugins and data](#plugins-and-data) | Plugin loading, data directories, and state. |
+| [Streaming, budgets, and queues](#streaming-budgets-and-queues) | Reply speed, limits, cooldowns, and context size. |
+| [Triggers, admin, reactions, and news](#triggers-admin-reactions-and-news) | When the bot reacts and who can administer it. |
+| [Private chat auto-join](#private-chat-auto-join) | Joining chats when invited. |
+| [LLM endpoint and transport](#llm-endpoint-and-transport) | Model endpoint, presets, tools, and streaming. |
+| [Example configurations](#example-configurations) | Complete `.env` examples. |
 
 ## Wired connection and TLS
 

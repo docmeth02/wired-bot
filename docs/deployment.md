@@ -1,8 +1,18 @@
-# Deployment
+# Running the bot with Docker
 
-This page covers Docker/Compose deployment, TLS fingerprint bootstrap, volumes,
-local builds, avatars, and plugin persistence. For local Bun usage see the
-[README](../README.md) and [CLI](cli.md).
+This page helps you run wired-bot with Docker after [First steps with the bot](first-steps.md): the published image and Compose files, updates, volumes and backups, local builds, avatars, plugins, and troubleshooting.
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [Published image and Compose files](#published-image-and-compose-files) | Where the image comes from and what the Compose files do. |
+| [Updates](#updates) | Pull a newer image or change settings. |
+| [Local source build](#local-source-build) | Build and run your own copy of the code. |
+| [Data, backups, and migration](#data-backups-and-migration) | Where state lives and how to back it up. |
+| [Avatar image](#avatar-image) | Add a custom bot avatar without changing the image. |
+| [External/local plugins in Docker](#externallocal-plugins-in-docker) | Add your own plugins and keep their data. |
+| [Troubleshooting checklist](#troubleshooting-checklist) | Common startup and write problems. |
 
 ## Published image and Compose files
 
@@ -29,100 +39,25 @@ The image runs as the non-root `bun` user and stores:
 - external plugins: `/app/plugins` read-only from `./plugins`
 - no `.env`, secrets, or bundled avatar
 
-## First install (Docker / Compose)
+## Updates
 
-1. Prepare `.env` from `.env.example` and restrict permissions:
-
-   ```sh
-   cp .env.example .env
-   chmod 600 .env
-   ```
-
-2. Set `WIRED_SERVER_URL` to an address reachable **from inside the
-   container**:
-
-   ```dotenv
-   # Docker Desktop with Wired on this Mac:
-   WIRED_SERVER_URL=host.docker.internal:2000
-   # Wired as another Compose service:
-   # WIRED_SERVER_URL=wired-server:2000
-   # Remote server:
-   # WIRED_SERVER_URL=wired.example.com:2000
-   ```
-
-   `localhost`/`127.0.0.1` inside the container refers to the container itself.
-   The bot retries a loopback URL through `host.docker.internal` with a warning,
-   but setting the reachable address explicitly is recommended.
-
-3. Pull and run the one-shot fingerprint probe:
-
-   ```sh
-   docker compose pull
-   docker compose run --rm wired-bot bun run src/cli.ts fingerprint
-   ```
-
-   It prints the line to add:
-
-   ```text
-   WIRED_TLS_FINGERPRINT=sha256:<64 hex chars>
-   ```
-
-4. Add that line to `.env`, fill in Wired credentials and LLM settings, then
-   start the bot:
-
-   ```sh
-   docker compose up -d
-   docker compose logs -f wired-bot
-   ```
-
-   Healthy startup logs include `starting`, `connected`, `reconciled
-   conversation`, and `connection ready`. The echo/built-in plugins log their
-   loaded status when enabled.
-
-### If the fingerprint is left unset
-
-Startup probes the server when no pin, CA, or insecure flag is configured and
-logs one of:
-
-```text
-TLS fingerprint not configured {"server":"host.docker.internal:2000","fingerprint":"sha256:...","set":"WIRED_TLS_FINGERPRINT=sha256:...","hint":"Add this line to .env and restart the bot."}
-```
-
-or, if unreachable:
-
-```text
-TLS fingerprint not configured and server certificate could not be read {"server":"localhost:2000","error":"...","hint":"Inside Docker, localhost is the container itself; set WIRED_SERVER_URL to host.docker.internal or the Wired server host."}
-```
-
-Copy the `set` value into `.env`, correct `WIRED_SERVER_URL` if needed, and
-recreate:
+Pull a newer image and recreate the container after changing `.env` or updating `wired-bot`:
 
 ```sh
+docker compose pull wired-bot
 docker compose up -d --force-recreate wired-bot
+docker compose logs -f wired-bot
 ```
 
-The fingerprint is a certificate pin; actual bot connections still perform TLS
-verification. If the server has a publicly trusted certificate or you configure
-`WIRED_TLS_CA`, the fingerprint is optional.
+The `/data` volume is kept across recreations, so settings, conversations, and plugin data survive. Healthy startup logs include `starting`, `connected`, `reconciled conversation`, and `connection ready`.
 
-### Plain `docker run` probe
+If the Wired server certificate changes, or you move to another server, run the fingerprint command again and update `WIRED_TLS_FINGERPRINT`:
 
 ```sh
-docker run --rm --env-file .env \
-  -e WIRED_SERVER_URL=host.docker.internal:2000 \
-  ghcr.io/docmeth02/wired-bot:latest \
-  bun run src/cli.ts fingerprint
+docker compose run --rm wired-bot bun run src/cli.ts fingerprint
 ```
 
-For a Linux host where `host.docker.internal` is not defined by default, add it
-explicitly:
-
-```sh
-docker run --add-host=host.docker.internal:host-gateway ...
-```
-
-Compose already maps it in `compose.yaml` via
-`extra_hosts: host.docker.internal:host-gateway`.
+The fingerprint is a certificate pin; normal connections still verify the certificate. If the server has a publicly trusted certificate or you configure `WIRED_TLS_CA`, the fingerprint is optional.
 
 ## Local source build
 
@@ -260,19 +195,8 @@ memory; it is not written into the repository or image.
   `/data/plugins/imagebot` (for example `images.json` and `images/`). Keep its
   source and data out of git; the repository ignores `/plugins/` and `/data/`.
 
-See [plugins.md](plugins.md) for the full plugin API and
-[builtin-plugins.md](builtin-plugins.md) for bundled plugins.
-
-## CI and image publishing
-
-GitHub Actions runs:
-
-1. typecheck and test (`bun install --frozen-lockfile`, `bun run typecheck`,
-   `bun test`), and
-2. a multi-architecture Docker build/push.
-
-Pushes to `main`, version tags, and manual workflow runs publish to GHCR; pull
-requests build the image without pushing.
+See [Writing plugins](plugins.md) for the full plugin API and
+[Plugins that come with the bot](builtin-plugins.md) for bundled plugins.
 
 ## Troubleshooting checklist
 

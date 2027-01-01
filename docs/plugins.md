@@ -1,12 +1,28 @@
-# Plugins
+# Writing plugins
 
-See the [documentation index](README.md) for the other guides and
-[built-in-plugins.md](builtin-plugins.md) for complete examples of the bundled
-plugins.
+This page helps you write plugins for wired-bot: how a plugin is loaded, what it can listen to and send, and how to test and manage it. If you only want to use the plugins that come with the bot, read [Plugins that come with the bot](builtin-plugins.md) instead.
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [Quick start](#quick-start) | Add a small plugin and run it. |
+| [Module resolution and precedence](#module-resolution-and-precedence) | Where plugins are found and which one wins. |
+| [Built-in plugins](#built-in-plugins) | The plugins included with the bot. |
+| [Plugin module contract](#plugin-module-contract) | Required exports and lifecycle hooks. |
+| [Plugin context](#plugin-context) | What `ctx` provides. |
+| [Events](#events) | Message, removal, connection, and raw event handlers. |
+| [Commands](#commands) | Register commands and admin-only commands. |
+| [Actions reference](#actions-reference) | Sending messages, boards, reactions, and pictures. |
+| [Errors, timeouts, and shutdown](#errors-timeouts-and-shutdown) | Failure behavior and cleanup. |
+| [Management](#management) | Startup configuration, admin commands, and the CLI. |
+| [Configuration](#configuration) | Environment variables for plugins. |
+| [Local-only plugins and Docker](#local-only-plugins-and-docker) | Keeping personal plugins out of git and mounting them in Docker. |
+| [Testing plugins](#testing-plugins) | Test approaches and the repository test suite. |
 
 wired-bot loads plugins at startup. Plugins are trusted local code: they run in
 the bot process, can access the filesystem and environment, and can use the full
-`@wired/client` API. They are not sandboxed.
+`@wired/client` API. They are not sandboxed. The [documentation index](README.md) lists the other guides, and [built-in-plugins.md](builtin-plugins.md) has complete examples of the bundled plugins.
 
 The default `BOT_PLUGINS` is `echo`. The image also bundles five more demonstration plugins (`help`, `dice`, `karma`, `reminder`, and `memegen`); enable them with `BOT_PLUGINS=echo,help,dice,karma,reminder,memegen`.
 

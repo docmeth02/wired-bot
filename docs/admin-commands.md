@@ -1,11 +1,12 @@
 # Admin commands
 
-Admin commands are handled before plugins and the LLM. They are available only
-to users who are **both**:
+This page lists every command an administrator can send to the bot in a direct message, so you can check and change how it behaves and make it write to Wired. Admin commands are handled before plugins and the LLM.
+
+They are available only to users who are **both**:
 
 1. listed in `BOT_ADMIN_ALLOWLIST` (comma-separated logins, case-insensitive),
    and
-2. marked as a Wired server administrator (`admin` flag on their Wired user).
+2. marked as a Wired Classic Server administrator (`admin` flag on their Wired user).
 
 Use them in a **direct message** to the bot. The only command allowed in public
 chat is `!bot status`; other admin mutations in public chat are ignored.
@@ -16,6 +17,22 @@ Runtime settings are stored in the SQLite `settings` table and apply
 immediately unless noted otherwise. They survive restarts and are cleared by
 `!bot reset` or by editing the state database. Runtime settings take precedence
 over deployment `.env` values.
+
+## Contents
+
+| Section | What you find there |
+| --- | --- |
+| [Command summary](#command-summary) | All admin commands at a glance. |
+| [Status and on/off](#status-and-onoff) | `!bot status`, `enable`, and `disable`. |
+| [Prompt customization](#prompt-customization) | Persona and instruction settings. |
+| [Targets (conversation filtering)](#targets-conversation-filtering) | Limit where the bot answers. |
+| [Cooldown](#cooldown) | Per-user, per-conversation delay. |
+| [Model presets and reasoning effort](#model-presets-and-reasoning-effort) | `!bot model` and `!bot effort`. |
+| [Wake prefixes](#wake-prefixes) | Trigger words besides `@nick`. |
+| [Immediate Wired writes](#immediate-wired-writes) | `!bot say` and `!bot news`. |
+| [Plugin management](#plugin-management) | Inspect and change enabled plugins. |
+| [Reset](#reset) | Return to deployment defaults. |
+| [Audit and permissions examples](#audit-and-permissions-examples) | What is recorded and how permission checks behave. |
 
 ## Command summary
 
